@@ -260,34 +260,17 @@ public class MainActivity extends Activity implements LogBook.Listener {
         TextView t = Ui.text(this, title, 30, Ui.TEXT, Ui.font(true));
         Ui.margins(t, 0, Ui.dp(this, 20), 0, 0);
         addFull(head, t);
-        TextView s = Ui.text(this, sub, 15, Ui.TEXT_2, Ui.font(false));
-        s.setLineSpacing(Ui.dp(this, 3), 1f);
-        Ui.margins(s, 0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
-        addFull(head, s);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = Ui.text(this, sub, 15, Ui.TEXT_2, Ui.font(false));
+            s.setLineSpacing(Ui.dp(this, 3), 1f);
+            Ui.margins(s, 0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            addFull(head, s);
+        }
         return head;
     }
 
     private View homePage() {
         LinearLayout page = Ui.col(this);
-
-        LinearLayout header = Ui.row(this);
-        Ui.LogoView logo = new Ui.LogoView(this, false);
-        header.addView(logo, Ui.lp(Ui.dp(this, 52), Ui.dp(this, 52)));
-        LinearLayout titles = Ui.col(this);
-        LinearLayout.LayoutParams titlesLp = Ui.lp(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        titlesLp.setMargins(Ui.dp(this, 14), 0, 0, 0);
-        TextView appName = Ui.text(this, "Androfall", 30, Ui.TEXT, Ui.font(true));
-        appName.setSingleLine(true);
-        appName.setEllipsize(null);
-        appName.setIncludeFontPadding(true);
-        addFull(titles, appName);
-        TextView tagline = Ui.text(this, "Talk, it clicks.", 15, Ui.ACCENT,
-                Ui.fontMedium());
-        Ui.margins(tagline, 0, Ui.dp(this, 2), 0, 0);
-        addFull(titles, tagline);
-        header.addView(titles, titlesLp);
-        addFull(page, header);
 
         // Shazam-style centre: one big round button, A-mark inside,
         // pulsing rings while listening. Tap it to start/stop.
@@ -319,20 +302,11 @@ public class MainActivity extends Activity implements LogBook.Listener {
         homeStatus.setGravity(Gravity.CENTER);
         Ui.margins(homeStatus, 0, Ui.dp(this, 6), 0, 0);
         addFull(page, homeStatus);
-        lastCommand = Ui.text(this, "Say \u201cOpen Facebook\u201d or \u201cScroll down\u201d",
-                14, Ui.TEXT_2, Ui.font(false));
-        lastCommand.setGravity(Gravity.CENTER);
-        Ui.margins(lastCommand, 0, Ui.dp(this, 6), 0, 0);
-        addFull(page, lastCommand);
-        homeChips = Ui.text(this, "", 13, Ui.TEXT_3, Ui.fontMedium());
-        homeChips.setGravity(Gravity.CENTER);
-        Ui.margins(homeChips, 0, Ui.dp(this, 14), 0, 0);
-        addFull(page, homeChips);
         View bottomSpacer = new View(this);
         page.addView(bottomSpacer, Ui.lp(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        startButton = Ui.text(this, "Start Androfall", 18, Ui.ON_ACCENT,
+        startButton = Ui.text(this, "Start", 18, Ui.ON_ACCENT,
                 Ui.font(true));
         startButton.setGravity(Gravity.CENTER);
         startButton.setPadding(0, Ui.dp(this, 18), 0, Ui.dp(this, 18));
@@ -349,11 +323,6 @@ public class MainActivity extends Activity implements LogBook.Listener {
         page.addView(startButton, Ui.lp(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        startHint = Ui.text(this, "", 14, Ui.TEXT_2, Ui.font(false));
-        startHint.setGravity(Gravity.CENTER);
-        Ui.margins(startHint, 0, Ui.dp(this, 10), 0, 0);
-        page.addView(startHint);
 
         stopButton = Ui.text(this, "Stop the cursor", 15, Ui.RED,
                 Ui.fontMedium());
@@ -381,83 +350,29 @@ public class MainActivity extends Activity implements LogBook.Listener {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        TextView typeInstead = Ui.text(this,
-                "Type a command",
-                14, Ui.TEXT_3, Ui.font(false));
-        typeInstead.setGravity(Gravity.CENTER);
-        typeInstead.setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 6));
-        typeInstead.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showTypeDialog();
-            }
-        });
-        LinearLayout links = Ui.row(this);
-        Ui.margins(links, 0, Ui.dp(this, 8), 0, 0);
-        links.addView(typeInstead, Ui.lp(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        page.addView(links, Ui.lp(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        TextView demo = Ui.text(this, "Try the demo",
-                14, Ui.TEXT_3, Ui.font(false));
-        demo.setGravity(Gravity.CENTER);
-        demo.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
-        demo.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                CommandFilter.Verdict verdict =
-                        CommandFilter.classify("scroll down");
-                LogBook.add("Demo (dry run, nothing was touched): \"scroll down\" "
-                        + "is an instant on-phone command (" + verdict.kind
-                        + ") — no Gemini call, no key, no network. "
-                        + "Instant commands: home, back, scroll, open <app>, "
-                        + "type <text>, again, stop. Anything else goes to Gemini.");
-                renderLog();
-                toast("Demo dry run added to Activity.");
-            }
-        });
-        links.addView(demo, Ui.lp(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         return pageScroll(page, false);
     }
 
     private View setupPage() {
         LinearLayout page = Ui.col(this);
-        addFull(page, pageHeader("Setup",
-                "Androfall needs these to hear you, float over apps, and tap "
-                        + "for you. Each step ticks itself when done."));
-        addFull(page, sectionTitle("Permissions"));
+        addFull(page, pageHeader("Setup", ""));
         addFull(page, permissionsCard());
-        TextView note = Ui.text(this,
-                "On Xiaomi/HyperOS, also allow Autostart and set Battery to "
-                        + "“No restrictions”, or the system may kill Androfall "
-                        + "in the background.",
-                13, Ui.TEXT_3, Ui.font(false));
-        note.setLineSpacing(Ui.dp(this, 3), 1f);
-        Ui.margins(note, Ui.dp(this, 4), Ui.dp(this, 16), 0, 0);
-        addFull(page, note);
         return pageScroll(page);
     }
 
     private View modelPage() {
         LinearLayout page = Ui.col(this);
-        addFull(page, pageHeader("Model",
-                "Your free Gemini key is the brain. It stays on this phone, "
-                        + "encrypted. Local commands work even without it."));
-        addFull(page, sectionTitle("Gemini brain"));
+        addFull(page, pageHeader("Model", ""));
         addFull(page, brainCard());
         return pageScroll(page);
     }
 
     private View activityPage() {
         LinearLayout page = Ui.col(this);
-        addFull(page, pageHeader("Activity",
-                "What Androfall heard and did, in plain words."));
-        addFull(page, sectionTitle("Log"));
+        addFull(page, pageHeader("Activity", ""));
         LinearLayout logCard = card();
         logView = Ui.text(this,
-                "Nothing yet. Start Androfall and speak a command.",
+                "Nothing yet.",
                 13, Ui.TEXT_2, Ui.font(false));
         logView.setLineSpacing(Ui.dp(this, 3), 1f);
         addFull(logCard, logView);
@@ -504,11 +419,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
 
     private View aboutPage() {
         LinearLayout page = Ui.col(this);
-        addFull(page, pageHeader("About",
-                "Androfall is a voice and screen agent for Android. It streams "
-                        + "your voice, starts acting while you are still "
-                        + "talking, and the companion flies to the right spot "
-                        + "on screen and does it."));
+        addFull(page, pageHeader("About", ""));
 
         // Creator first, prominent.
         addFull(page, sectionTitle("Creator"));
@@ -523,9 +434,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         addFull(creatorTexts, Ui.text(this, "Created by Habibur Rahman", 20,
                 Ui.TEXT, Ui.font(true)));
         TextView creatorSub = Ui.text(this,
-                "Androfall is Habibur Rahman's creation — his idea, his "
-                        + "direction, built with Muse for his phone first. "
-                        + "github.com/iamkinghabib",
+                "Built with Muse · github.com/iamkinghabib",
                 14, Ui.TEXT_2, Ui.font(false));
         creatorSub.setLineSpacing(Ui.dp(this, 3), 1f);
         Ui.margins(creatorSub, 0, Ui.dp(this, 4), 0, 0);
@@ -544,9 +453,6 @@ public class MainActivity extends Activity implements LogBook.Listener {
             }
         });
         addFull(page, creator);
-
-        addFull(page, sectionTitle("How it works"));
-        addFull(page, howCard());
 
         addFull(page, sectionTitle("Credits"));
         LinearLayout credits = card();
@@ -585,12 +491,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         addFull(about, Ui.text(this, "Androfall " + version, 16, Ui.TEXT,
                 Ui.font(true)));
         TextView aboutBody = Ui.text(this,
-                "Open source. Created by Habibur Rahman (github.com/iamkinghabib), built with Muse. Behaviour "
-                        + "upstream Freefall project (MIT) — full license in "
-                        + "the source; the logo and colours are Androfall's "
-                        + "own. Not "
-                        + "affiliated with OpenAI or Skydive. Your Gemini "
-                        + "key never leaves this phone except to Google's API.",
+                "Open source (MIT). Not affiliated with OpenAI or Skydive.",
                 14, Ui.TEXT_2, Ui.font(false));
         aboutBody.setLineSpacing(Ui.dp(this, 3), 1f);
         Ui.margins(aboutBody, 0, Ui.dp(this, 8), 0, 0);
@@ -899,7 +800,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         checkAccess = new Ui.CheckView(this);
         btnAccess = actionButton("Turn on");
         addFull(c, permRow(checkAccess, "Accessibility",
-                "Androfall's eyes and hands — sees the screen, taps and types.",
+                "Sees the screen, taps and types.",
                 btnAccess, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -912,7 +813,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         checkOverlay = new Ui.CheckView(this);
         btnOverlay = actionButton("Allow");
         addFull(c, permRow(checkOverlay, "Display over other apps",
-                "Lets the cursor float over the app you're using.",
+                "Cursor floats over apps.",
                 btnOverlay, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -926,7 +827,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         checkMic = new Ui.CheckView(this);
         btnMic = actionButton("Allow");
         addFull(c, permRow(checkMic, "Microphone",
-                "So you can command Androfall by speaking.",
+                "Hear your voice commands.",
                 btnMic, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -945,7 +846,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         checkNotif = new Ui.CheckView(this);
         btnNotif = actionButton("Allow");
         addFull(c, permRow(checkNotif, "Notifications",
-                "Shows the Pause / Stop controls while the cursor is on.",
+                "Pause / Stop controls.",
                 btnNotif, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -963,8 +864,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         checkBattery = new Ui.CheckView(this);
         btnBattery = actionButton("Allow");
         addFull(c, permRow(checkBattery, "Battery: no restrictions",
-                "Stops HyperOS killing Androfall in the background. "
-                        + "Tap the circle if you already allowed it.",
+                "No restrictions.",
                 btnBattery, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -990,8 +890,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         checkAutostart = new Ui.CheckView(this);
         btnAutostart = actionButton("Open");
         addFull(c, permRow(checkAutostart, "Autostart (Xiaomi/HyperOS)",
-                "Allow Autostart for Androfall, or it may not restart. "
-                        + "Tap the circle if you already allowed it.",
+                "Allow Autostart.",
                 btnAutostart, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -1301,35 +1200,18 @@ public class MainActivity extends Activity implements LogBook.Listener {
         startButton.setAlpha(ready ? 1f : 0.45f);
         if (OverlayService.running) {
             startButton.setVisibility(View.GONE);
-            startHint.setText("");
-            startHint.setVisibility(View.GONE);
             stopButton.setVisibility(View.VISIBLE);
         } else {
             startButton.setVisibility(View.VISIBLE);
-            startButton.setText("Start Androfall");
-            String hint = ready
-                    ? KeyGate.isInvalid(this, Store.apiKey(this))
-                    ? "Gemini key not valid — local commands work; paste a "
-                    + "correct key for screen tasks."
-                    : ""
-                    : missing;
-            startHint.setText(hint);
-            startHint.setVisibility(hint.isEmpty() ? View.GONE : View.VISIBLE);
+            startButton.setText("Start");
             stopButton.setVisibility(View.GONE);
         }
         if (homeDrop != null) {
             homeDrop.setListening(OverlayService.running);
             homeStatus.setText(OverlayService.running
                     ? "Androfall is listening"
-                    : ready ? "Tap to start listening"
-                    : "A little setup first");
-            String keyChip = keyState == KeyGate.VALID ? "Key works \u2713"
-                    : keyState == KeyGate.INVALID ? "Key not valid"
-                    : hasKey ? "Key saved" : "No key yet";
-            homeChips.setText(keyChip + "   ·   "
-                    + (ready ? "Permissions done \u2713"
-                    : "Permissions needed") + "   ·   "
-                    + Store.modelDisplay(this));
+                    : ready ? "Tap to start"
+                    : "Setup first");
         }
         renderLog();
     }
@@ -1337,7 +1219,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private void renderLog() {
         List<String> lines = LogBook.lines();
         if (lines.isEmpty()) {
-            logView.setText("Nothing yet. Start Androfall and speak a command.");
+            logView.setText("Nothing yet.");
             return;
         }
         StringBuilder sb = new StringBuilder();
@@ -1347,18 +1229,6 @@ public class MainActivity extends Activity implements LogBook.Listener {
             sb.append(lines.get(i));
         }
         logView.setText(sb.toString());
-        if (lastCommand != null) {
-            String last = null;
-            for (int i = lines.size() - 1; i >= 0; i--) {
-                String line = lines.get(i);
-                if (line.startsWith("Heard on-device:")
-                        || line.startsWith("Gemini heard:")) {
-                    last = line;
-                    break;
-                }
-            }
-            if (last != null) lastCommand.setText("Last: " + last);
-        }
     }
 
     private String fullLog() {
@@ -1401,9 +1271,17 @@ public class MainActivity extends Activity implements LogBook.Listener {
         }
         String missing = firstMissing();
         if (missing != null) {
+            // First install (new package = permissions reset): take
+            // him to Setup to set it up himself. Before, Start only
+            // toasted this and returned — the service never started,
+            // so no pointer and no listening at all.
+            LogBook.add("Start pressed — setup incomplete: " + missing
+                    + " Opened Setup.");
+            showPage(0);
             toast(missing);
             return;
         }
+        LogBook.add("Start pressed — setup complete, starting pointer + listening.");
         OverlayService.start(this, OverlayService.ACTION_START);
         moveTaskToBack(true);
         ui.postDelayed(new Runnable() {

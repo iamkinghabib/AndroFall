@@ -174,6 +174,23 @@ public final class Ui {
         return logoBitmap;
     }
 
+    private static Bitmap pointerBitmap;
+    private static boolean pointerTried;
+
+    /** Master's confirmed drop, cut out with transparency: the pointer. */
+    static Bitmap pointer(Context c) {
+        if (!pointerTried) {
+            pointerTried = true;
+            try {
+                pointerBitmap = BitmapFactory.decodeResource(
+                        c.getResources(), R.drawable.pointer);
+            } catch (Throwable ignored) {
+                pointerBitmap = null;
+            }
+        }
+        return pointerBitmap;
+    }
+
     private static Bitmap logoRounded;
     private static boolean logoRoundedTried;
 
@@ -438,15 +455,11 @@ public final class Ui {
      * the top-left point of the arrow.
      */
     /**
-     * The companion, copied faithfully from upstream Freefall (MIT,
-     * walidboulanouar/freefall BuddyViews.swift + Theme.swift): "The Drop"
-     * — a 28pt circle (r 9, centre 16,16) with a tangent point at (3,3)
-     * which is the hotspot/tip, accent-orange gradient
-     * (#38BDF8 -> #5B6CFF -> #7C3AED, top-leading to bottom-trailing),
-     * white 1.6 stroke, white highlight ellipse, coloured glow shadow,
-     * listening rings, breathing scale, pause/check/! glyphs by state.
-     * Drawn in a larger canvas so rings/glow are not clipped; the body
-     * keeps upstream proportions (scale = width/44, body offset 8).
+     * The companion pointer: Master's confirmed Androfall drop logo
+     * (purple-to-light-blue gradient, soft white glow, little white
+     * border), small, with listening rings, breathing scale, and
+     * pause/check/! glyphs by state. Drawn in a larger canvas so
+     * rings/glow are not clipped (scale = width/44, body offset 8).
      */
     public static class CursorView extends View {
         public static final int IDLE = 0, LISTENING = 1, WORKING = 2,
@@ -535,7 +548,9 @@ public final class Ui {
                 }
             }
 
-            // Deep-navy disc with Master's drop logo inside.
+            // The pointer is Master's confirmed drop logo itself:
+            // purple-to-light-blue gradient, soft white glow, little
+            // white border. No navy disc, no old rings mark.
             paint.setStyle(Paint.Style.FILL);
             int glowColor;
             float glowR, glowY;
@@ -547,22 +562,29 @@ public final class Ui {
                     Color.argb(state == WORKING ? 140 : 102,
                             Color.red(glowColor), Color.green(glowColor),
                             Color.blue(glowColor)));
-            paint.setShader(new LinearGradient(ox, oy, ox + 28 * k, oy + 28 * k,
-                    new int[]{Color.parseColor("#1B2160"),
-                            Color.parseColor("#0D1238"),
-                            Color.parseColor("#080C26")},
-                    null, Shader.TileMode.CLAMP));
-            canvas.drawCircle(cx, cy, 13.2f * k, paint);
-            paint.setShader(null);
+            Bitmap ptr = pointer(getContext());
+            if (ptr != null) {
+                paint.setShader(null);
+                paint.setAlpha(255);
+                canvas.drawBitmap(ptr, null,
+                        new RectF(ox, oy, ox + 28 * k, oy + 28 * k), paint);
+            } else {
+                // Fallback only if the image fails to decode.
+                paint.setShader(new LinearGradient(ox, oy, ox + 28 * k, oy + 28 * k,
+                        new int[]{Color.parseColor("#8B5CF6"),
+                                Color.parseColor("#5B6CFF"),
+                                Color.parseColor("#38BDF8")},
+                        null, Shader.TileMode.CLAMP));
+                canvas.drawCircle(cx, cy, 13.2f * k, paint);
+                paint.setShader(null);
+            }
             paint.clearShadowLayer();
             if (state == PAUSED || state == ERROR) {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(1.6f * k);
                 paint.setColor(state == PAUSED ? hold : cutaway);
-                canvas.drawCircle(cx, cy, 13.2f * k, paint);
+                canvas.drawCircle(cx, cy, 14.5f * k, paint);
             }
-            drawMark(canvas, paint, ox + 2.8f * k, oy + 2.8f * k,
-                    k * 0.8f, false);
 
             // Glyphs (upstream BuddyGlyph).
             paint.setStyle(Paint.Style.FILL);
@@ -651,10 +673,14 @@ public final class Ui {
             canvas.drawCircle(cx, cy, r, paint);
             paint.setShader(null);
             paint.clearShadowLayer();
-            // Master's confirmed drop logo inside the circle.
+            // Master's confirmed drop logo inside the circle, at
+            // ~58% of the circle diameter with breathing room
+            // around it (Master: full-size was "so huge").
+            float logoSize = r * 2 * 0.58f;
             if (!drawLogo(canvas, paint, getContext(),
-                    cx - r, cy - r, r * 2, r)) {
-                float k = (r * 1.7f) / 28f;
+                    cx - logoSize / 2, cy - logoSize / 2,
+                    logoSize, logoSize / 2)) {
+                float k = (r * 1.0f) / 28f;
                 drawMark(canvas, paint, cx - 14 * k, cy - 14 * k, k, false);
             }
             canvas.restore();

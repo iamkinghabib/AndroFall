@@ -269,7 +269,32 @@ install over it.
   a while — Androfall keeps retrying other models and returns to listening
   by itself instead of getting stuck.
 
-## What's new in 0.0.12
+## What's new in 0.0.13
+
+- **Smaller Home logo:** the drop logo inside the big Home circle
+  now sits at ~58% of the circle diameter, centered with breathing
+  room around it, instead of filling the whole circle. Rings and
+  status text unchanged. Same package, signing key, and launcher icon;
+  install over 0.0.12.
+- **Minimal text:** Home is just the center button, one status line,
+  Start / Stop the cursor, and the bottom nav. Other pages keep only
+  the labels needed to use them.
+- **Start goes to Setup:** tapping Start (or the center button) with
+  setup incomplete now opens the Setup page instead of only showing
+  a message.
+- **Pointer is the logo:** the floating cursor companion is now the
+  confirmed purple-to-light-blue drop itself — soft white glow,
+  clear white border so it pops on any screen — instead of the old
+  yellow/orange or navy disc look. Same orientation (tip top-left),
+  size, movement, and words-beside-it behaviour as the 0.0.9 pointer.
+- **Pointer + listening fixed:** the new package name meant a fresh
+  install with permissions reset, and Start only showed a toast when
+  setup was incomplete — the service never started, so there was no
+  pointer and no listening. Start now opens Setup when incomplete;
+  when complete it immediately shows the pointer and starts the mic,
+  with Activity log lines proving pointer shown + mic on, and plain
+  errors instead of silent nothing. Pointer is drawn before any
+  foreground-service step that could fail.
 
 - **Confirmed final logo:** Habibur Rahman's confirmed logo — a
   purple-to-light-blue gradient drop with a soft built-in white glow
@@ -277,8 +302,8 @@ install over it.
   gradient background — is now the launcher icon (adaptive + legacy
   and round mipmaps generated from the exact image), the in-app
   logo, and the Home circle. The app stays shaded purple / blue /
-  light-blue like the logo. Same version (0.0.12), package, and
-  signing key as the crash-fix build below; install over it.
+  light-blue like the logo. Same package and signing key as the
+  crash-fix build below; install over it.
 
 - **Launch-crash hardening:** 0.0.10 and 0.0.11 both died on launch
   on the creator's Redmi (black screen, instantly gone) while 0.0.9

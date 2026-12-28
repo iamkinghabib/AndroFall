@@ -196,14 +196,28 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 });
             }
         });
-        startForegroundNotification();
-        initTts();
         AgentEngine.setListener(this);
+        // Pointer first: nothing below may stop it appearing. In
+        // 0.0.12 a failure before showCursor (e.g. startForeground
+        // refusing the microphone type) meant no pointer at all.
         if (Settings.canDrawOverlays(this)) {
             showCursor();
         } else {
-            LogBook.add("Display-over-apps permission is off, so the cursor cannot show.");
+            LogBook.add("Pointer cannot show: Display over other apps is off. "
+                    + "Turn it on in Setup.");
         }
+        try {
+            startForegroundNotification();
+        } catch (Throwable t) {
+            LogBook.add("Foreground start problem (" + t.getMessage()
+                    + ") — pointer stays, retrying plain.");
+            try {
+                startForeground(42, new Notification.Builder(this,
+                        "freefall").setSmallIcon(R.drawable.ic_stat)
+                        .setContentTitle("Androfall is listening").build());
+            } catch (Throwable ignored) { }
+        }
+        try { initTts(); } catch (Throwable ignored) { }
     }
 
     @Override
@@ -217,6 +231,11 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         if (ACTION_START.equals(action)) {
             // The Androfall moment: app goes away, cursor rests, then it listens
             // continuously for commands.
+            LogBook.add("Start received — pointer + listening.");
+            if (root == null && !Settings.canDrawOverlays(this)) {
+                LogBook.add("Pointer cannot show: Display over other apps "
+                        + "is off. Turn it on in Setup.");
+            }
             userPaused = false;
             startListening();
         } else if (ACTION_TALK.equals(action)) {
@@ -309,8 +328,10 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         attachTouch();
         try {
             wm.addView(root, params);
+            LogBook.add("Pointer shown — drop companion over other apps.");
         } catch (Exception e) {
-            LogBook.add("Could not show the cursor: " + e.getMessage());
+            LogBook.add("Could not show the pointer: " + e.getMessage()
+                    + " Check Display over other apps in Setup.");
         }
     }
 
@@ -612,8 +633,19 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             return;
         }
         micRetryLogged = false;
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            LogBook.add("Mic permission missing — allow Microphone in Setup. "
+                    + "Pointer is on, but Androfall cannot hear you.");
+            setMode(Mode.PAUSED, "Allow microphone in Setup");
+            return;
+        }
         if (KeyGate.isValid(this, Store.apiKey(this))) keyInvalidAnnounced = false;
         setMode(Mode.LISTENING, "Listening…");
+        LogBook.add("Listening — mic on"
+                + (vosk != null && vosk.isReady()
+                        ? ", on-device speech ready. Your words show beside the pointer."
+                        : ", on-device speech loading…"));
         // Pre-warm DNS/TLS so Gemini verification is snappy; Live only
         // pre-warms when on-device ears are unavailable (see ensureLive).
         GeminiClient.prewarm(this, Store.apiKey(this));
