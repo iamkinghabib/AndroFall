@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Androfall</string>
+    <string name="accessibility_description">Lets Androfall see the screen and tap, type and scroll for you when you speak a command while its floating cursor companion is on. While the cursor is on it listens continuously for your commands; tap the cursor to pause listening, and stops on password and payment screens.</string>
+</resources>

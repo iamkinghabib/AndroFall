@@ -1,0 +1,6 @@
+build/
+*.keystore
+*.apk
+local.properties
+libs/
+assets/model-en/

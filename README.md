@@ -1,0 +1,398 @@
+# Androfall for Android
+
+**Created by [Habibur Rahman](https://github.com/iamkinghabib)**,
+built with Muse. Androfall is Habibur's creation — his idea and
+direction, built for his phone first, then opened up for everyone.
+
+**Talk, it clicks.**
+
+> **Androfall** = Android + Freefall, named by Habibur Rahman. The package is
+> now `com.king.androfall`, so 0.0.10 installs as a **fresh app beside
+> the old Freefall**: paste your Gemini key again, turn the permissions
+> on again, then uninstall the old Freefall.
+
+Everyone is building voice + screen agents for PCs. This is the same idea for
+**Android**, following the design of the open-source desktop
+[Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar
+(MIT): a small **mouse-cursor companion** that lives over whatever app you're
+using and **listens all the time** while it's on. Just **speak** a command —
+*"Open Facebook"*, *"Scroll down and tap the first video"*, *"Type hello and
+send it"* — your words appear **live beside the companion** as you talk, the
+companion **flies to the spot** it is about to tap, and Androfall performs **one**
+action at a time, looking again after each. Up to 12 steps per command —
+simple ones (home, back, open an app, scroll, type, again, play music,
+open YouTube/Google and search, flashlight, volume) run instantly on
+the phone with no Gemini round-trip. Coughs, filler words and background
+talk are ignored silently — and while game/media audio plays through the
+speaker the listening bar rises above it, so only a clearly louder close
+voice is treated as a command; only clear commands act, and each new command
+replaces the old one. It talks back briefly ("Done"), then the cursor
+returns to its rest spot and listening resumes. Tap the cursor to
+pause/resume listening, drag it anywhere, long-press it — or say *"stop"* —
+to close.
+
+No Shizuku, no root, no PC. Just Android's built-in Accessibility service for
+eyes and hands, a foreground-service overlay companion for voice, on-device
+speech recognition ([Vosk](https://alphacephei.com/vosk/), Apache-2.0,
+en-us-0.22-lgraph English model bundled in the APK — the APK is large on
+purpose, so words appear instantly beside the companion with zero
+network), and your own free Gemini API key as the planning brain. The ears
+work as a pair: on-device grammar recognition gives instant words, Gemini
+speech-to-text verifies non-trivial commands within a ~1.5 s budget, and
+Gemini Live is only a fallback when on-device recognition is unavailable.
+
+Behaviour and wording follow upstream Freefall; the logo (cyan sound
+rings), colours and companion mark are Androfall's own. Where a
+decision exists in the upstream repository, this app follows it. Forced differences, only where Android/HyperOS/Gemini-only
+requires: always-listening companion instead of menu bar + hold-to-talk
+shortcut; accessibility taps instead of mouse/keyboard; tap/long-press the
+companion and voice "stop" instead of Esc; Gemini-only model picker instead
+of multi-provider; on-device Vosk ears instead of desktop local Whisper;
+no continuous screen streaming (slow mobile data / free key).
+
+> **Credit:** Android-agent ideas (instant search routing, set-of-mark
+> vision, settle detection, key vault, QS tile, kill switch) adapted
+> from [Skyfall](https://github.com/MuhammadAashirAslam/Skyfall) and
+> [SkyPilot](https://github.com/nawalmnit/SkyPilot) (both MIT).
+> Behaviour and design language adapted from
+> [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall)
+> (MIT License — see [LICENSE](LICENSE)), re-thought for Android:
+> always-listening cursor instead of a menu bar / hold-to-talk shortcut,
+> accessibility taps instead of a mouse, and payloads sized for slow mobile
+> data and a free Gemini key. **Not affiliated** with OpenAI, ChatGPT,
+> Skydive, or the desktop Freefall project.
+
+## Features
+
+- **Always listening** while the companion is on — no wake word, no
+  tap-to-talk. Your words appear live beside the companion as you speak.
+- **Instant local commands** (no network): open any installed app by
+  name, home, back, recents, scroll, type, play music, YouTube/Google
+  search, flashlight, volume, stop.
+- **Screen tasks with Gemini**: "scroll down and tap the first video" —
+  it looks at the screen, flies to the spot, taps/types/scrolls, looks
+  again, up to 12 steps, and talks back briefly when done.
+- **Paired ears**: bundled on-device Vosk model (instant words, works
+  offline, grammar constrained to real app names) + Gemini
+  speech-to-text verification inside a ~1.5 s budget.
+- **Music/game safe**: background music, lyrics and game audio are
+  never treated as commands; with earbuds the phone mic hears only
+  you, through the speaker echo cancellation picks your close voice.
+- **Phone mic + headset**: phone mic always primary without forcing
+  Bluetooth SCO (TWS music stays hi-fi); BLE/wired/USB headset mics
+  are captured concurrently where Android allows.
+- **Safety gate**: delete/pay/send/uninstall taps need your spoken
+  "yes"; password and payment screens stop it outright.
+- **Model auto-switching**: a busy/timed-out Gemini model is swapped
+  automatically and the working model is kept.
+- Quick Settings tile, double-press Volume Down kill switch, activity
+  log with copy/share, Shazam-style Home circle with pulsing rings.
+
+## Permissions
+
+Androfall asks only for what it uses, each explained in Setup:
+
+- **Accessibility** — its eyes and hands: reads the screen, taps,
+  types, scrolls.
+- **Display over other apps** — the floating companion cursor.
+- **Microphone** — always-on listening while the companion is on
+  (Android shows the mic indicator; tap the cursor to pause).
+- **Notifications** — Pause/Stop controls while listening.
+- **Battery: no restrictions + Autostart** (Xiaomi/HyperOS) — stops
+  the system killing it in the background or inside games.
+- **Bluetooth connect** — identifies a connected headset mic; the
+  phone mic works without it.
+
+No Shizuku, no root, no PC.
+
+## How it works
+
+1. **Press Start** in the app. Androfall steps aside and the small cursor
+   appears at its rest spot near the bottom-centre of the screen. From
+   then on it is **always listening**, with the Gemini Live connection kept
+   warm so there is no reconnect delay per command. No key yet? **See it
+   work first** in the app runs a dry-run demo that touches nothing.
+2. **Speak a command** whenever you like, while looking at the app you want
+   it to act on. Your words are **transcribed live beside the cursor** while
+   you talk (Gemini Live API, with a compressed-chunk fallback if interim
+   words don't arrive). Partial transcripts are checked while you speak:
+   a complete instant command starts as soon as it is complete. Voice
+   detection runs on the phone: silence is discarded locally and never sent
+   anywhere (no API cost); only actual speech is sent to Gemini, compressed
+   so slow 4G can carry it. This does not use Android's built-in speech
+   recognition, so it works on phones without a Google speech service.
+3. **Watch the cursor fly** to each target and tap it. The text beside the
+   cursor shows what it is doing. Listening pauses while Androfall speaks
+   or acts, then resumes by itself and the cursor returns to rest.
+   **Tap the cursor** to pause/resume listening, **drag it anywhere**
+   (the dropped spot becomes its rest spot), **long-press it** or say
+   *"stop"* to close everything.
+
+Actions the agent can choose, one per step: open an app by name, tap an
+element or a screen position, long-press, type into a text field, scroll,
+Back / Home / Recents, wait, ask you a question, or report done.
+
+**Safety:** Androfall stops outright on password and payment screens, never
+types secrets, and asks for a spoken "yes" before a tap that would delete,
+pay, or transfer money. While the cursor is on it hears everything you say
+near the phone and treats speech as commands — pause it (tap the cursor) or
+close it (long-press / say "stop") when you're talking to people, on a
+call, or done.
+
+## Setup
+
+1. **Install** `Androfall-0.0.10.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
+   carries over.
+2. **Gemini API key** (free): go to
+   [Google AI Studio](https://aistudio.google.com), sign in, tap
+   **Get API key**, create a key, and paste it into Androfall. The key is
+   stored only on your phone, inside the app, and sent only to Google's
+   Gemini API. Never share your key. You do **not** need a ChatGPT/OpenAI
+   API key.
+3. **Pick a model**: tap the **Model** row and choose from the list. Androfall
+   loads the live model list from Gemini using your key (fast Flash models
+   suit screen control best) — you never type a model name.
+4. **Permissions** (the app walks you through each with a checklist):
+   - **Accessibility** — Androfall's eyes and hands. Find **Androfall**
+     (usually under *Installed apps*) and switch it on.
+   - **Display over other apps** — lets the cursor float over other apps.
+   - **Microphone** — so you can command it by speaking.
+   - **Notifications** — Talk / Stop controls while the cursor is on.
+5. Press **Start Androfall** and speak.
+
+### If the Accessibility switch is greyed out
+
+Android 13+ blocks Accessibility for apps installed outside an app store
+("Restricted setting"). This is normal for a sideloaded APK, not a bug:
+
+1. Try to switch Androfall on in Accessibility once, and dismiss the
+   "Restricted setting" message.
+2. Long-press the Androfall icon → **App info** → **⋮** (top right) →
+   **Allow restricted settings**, and confirm with your PIN/fingerprint.
+3. Go back to Accessibility and switch Androfall on.
+
+On Xiaomi/HyperOS, also allow **Autostart** for Androfall and set its battery
+saver to **No restrictions** (App info → Battery), or the system may kill the
+cursor in the background.
+
+## The brain (Gemini only, for now)
+
+This version uses **Google Gemini only**. The model is chosen from a picker
+fed by Gemini's live ListModels endpoint for your key, with a built-in
+fallback list if that fetch fails.
+
+**Automatic model switching:** if a model is busy (503 high demand), out of
+quota (429), not available on your key (404), **or simply times out**,
+Androfall retries the same request on the next model from your list until
+one answers — for live transcription and for agent actions alike. A model
+that does not answer is not working, so it is switched; the model that
+works then **stays in charge** until it actually fails, and failed models
+cool down before being tried again, so it cannot bounce between models
+every step. There is no "tap to recover" dead end: after any failure
+Androfall returns to listening by itself. Errors are shown in plain words
+(busy / quota finished / model not available / timed out / no internet).
+The Activity log has **Copy log** and **Share log** buttons so you can send
+the exact error, including each timeout and retry outcome.
+
+**Built for slow mobile data:** spoken commands are compressed to AAC
+(~3 KB/s instead of 32 KB/s WAV) with silence trimmed, live audio is
+batched instead of sent frame-by-frame, screenshots are small and skipped
+when the accessibility element list is enough, request bodies are gzipped
+where the API accepts it, and timeouts adapt when the link is slow.
+
+The brain sits behind a clean provider interface
+([`BrainProvider.java`](src/com/king/androfall/BrainProvider.java)) so a later
+version can add other providers — OpenAI, Claude, local models — the way
+desktop Freefall does, without touching the agent loop, overlay, or voice
+code. Adding one means implementing that interface and registering it where
+`OverlayService.brain()` picks the provider.
+
+## Privacy
+
+- Your API key never leaves the phone except to Google's Gemini API, in the
+  `x-goog-api-key` header. It is never logged.
+- While the cursor is on, the microphone stays open and Android shows its
+  mic indicator. Voice detection is local: silence never leaves the phone.
+  Each spoken command is sent to Gemini as audio for transcription, and each
+  step sends Gemini a screenshot of the current screen plus a list of
+  on-screen elements (text, descriptions, positions) so it can decide the
+  next action. Don't use Androfall on screens you don't want sent to Google,
+  and pause/close it when you don't want it listening.
+- Always-listening uses battery (mic + voice detection running, screen on).
+  Nothing runs when the cursor is closed: no listening, no screenshots.
+
+## Build from source
+
+Plain Java, zero dependencies, no Gradle. You need JDK 17 and the Android SDK
+(build-tools 35.0.0, platform android-35):
+
+```bash
+export JAVA_HOME=/path/to/jdk17
+export ANDROID_HOME=/path/to/android-sdk
+./build.sh
+# -> build/Androfall-0.0.10.apk
+```
+
+If `release.keystore` exists next to `build.sh` it signs with that (keep it
+private; it's git-ignored). Otherwise a throwaway keystore is generated —
+fine for trying the app, but updates signed with a different key won't
+install over it.
+
+## Credits
+
+- **[Habibur Rahman](https://github.com/iamkinghabib)** — creator of
+  Androfall, built with Muse.
+- [Freefall (upstream)](https://github.com/walidboulanouar/freefall) by
+  Walid Boulanouar (MIT) — original design and companion idea.
+- [Skyfall](https://github.com/MuhammadAashirAslam/Skyfall) (MIT) —
+  Android-agent ideas: instant search routing, set-of-mark badges,
+  encrypted key vault, kill switch, Quick Settings tile.
+- [SkyPilot](https://github.com/nawalmnit/SkyPilot) (MIT) —
+  Android-agent ideas: event-driven settle waits.
+- [Vosk](https://alphacephei.com/vosk/) (Apache-2.0) — on-device
+  speech recognition and the bundled English model.
+- [Google Gemini](https://aistudio.google.com) — planning brain and
+  speech-to-text verification, via the user's own free API key.
+
+## Honest limits
+
+- This is an early build. Always-listening means background speech near the
+  phone can still occasionally sound like a command (a clear imperative is
+  required, which cuts most of it), and Gemini's step choices and
+  phone-maker background restrictions (HyperOS especially) affect how well it
+  works on a given phone. If the mic is busy (for example during a call),
+  Androfall pauses and says so instead of error-looping.
+- Some apps hide their content from Accessibility; the screenshot fallback
+  helps, but taps can still miss.
+- Free Gemini keys have rate limits; long tasks may hit them (the cursor
+  label will tell you). On very slow mobile data a command can still take
+  a while — Androfall keeps retrying other models and returns to listening
+  by itself instead of getting stuck.
+
+## What's new in 0.0.10
+
+- **Renamed Androfall** (Android + Freefall), named by Habibur Rahman, its
+  creator — credited on top in About and here, with everyone we
+  learned from credited with links below. New package
+  `com.king.androfall`: fresh install beside old Freefall — paste the
+  key and allow permissions again, then uninstall the old app.
+- **Androfall's own identity:** Habibur's chosen logo — cyan sound
+  rings spiralling into a centre dot on deep navy, instead of the
+  upstream orange Drop —
+  across the launcher icon, in-app logo, Shazam-style Home circle and
+  the cursor companion. Upstream Freefall is still credited below.
+
+- **Layout fixed on tall phones:** the header title was clipped
+  ("Freefa") under the status bar and the Home card sat narrow and
+  left-aligned with dead space on the right. The app now handles
+  edge-to-edge window insets itself (status bar, camera cutout,
+  gesture bar), the "Androfall" title always gets the full remaining
+  width and can never clip, and every block on every page
+  (Home/Setup/Model/Activity/About) uses the full content width.
+  Pages fill the screen evenly (flexible spacing, footer pinned),
+  with less stray text.
+- **Shazam-style Home:** one big round canopy button in the centre
+  with cyan sound rings inside and pulsing listening rings while it
+  listens; tap the circle to start/stop. Minimal text, the status
+  line under the circle, and only the Stop button at the bottom
+  while running (no "Androfall is running" button). Bottom nav order:
+  Setup, Activity, Home (middle), Model, About.
+- **No more long "Looking at the screen…":** Gemini step timeouts are
+  hard-capped (8 s connect / 25 s read, max 3 model attempts, ~40 s
+  overall per step), the cursor shows live progress ("Asking Gemini…
+  step N", then "Still working… tap cursor to stop"), endpointing is
+  faster, and opening an app — exact or confident fuzzy match — is
+  always an instant local launch, never a Gemini round-trip.
+- **Listens inside games:** the mic watchdog now runs every 3 s (a
+  stop/resume race after launching a game could leave the mic dead),
+  a partial wake lock keeps HyperOS from freezing listening in the
+  background, and the speaker-media speech bar no longer mutes a
+  close voice (it previously demanded peak levels a normal voice
+  cannot reach over game audio).
+- **Phone mic + TWS, like recording apps:** the phone mic is always
+  the primary capture, pinned to the built-in mic; Bluetooth SCO is
+  never forced, so AirPods/TWS music stays hi-fi while the phone mic
+  hears you. A BLE (LE Audio), wired, or USB headset mic is captured
+  concurrently where Android allows it, and whichever mic hears a
+  command first/clearest owns it. Honest limit: classic Bluetooth
+  (SCO) headset mics are not opened, because opening one forces
+  call-quality audio and kills hi-fi music — with classic TWS the
+  phone mic hears you instead, which works because the music is in
+  your ears. The log says which mic is live.
+- **Music is never a command:** with earbuds/headphones the phone
+  mic cannot hear the music, so no media threshold is raised at all.
+  Through the speaker, echo cancellation + noise suppression plus a
+  media-level speech bar reject lyrics/game audio while his close
+  voice still cuts through.
+
+## What's new in 0.0.9
+
+- **Bad-key gate:** if Google refuses the API key (401/403 key-invalid),
+  Gemini stops completely — no Live reconnects, no model-switch spam, no
+  retries — and setup + the cursor say once, plainly: "Gemini key not
+  valid — paste a correct key in setup". On-device local commands keep
+  working, and Gemini resumes by itself when a correct key is saved.
+- **Test key:** setup validates the key with one cheap ListModels call
+  (button + automatically after pasting), green/red in plain words.
+  Pasted whitespace/newlines are stripped, and a key that looks
+  truncated warns instead of failing mysteriously.
+- **Paired listening:** the bundled on-device model is now the larger
+  Vosk en-us-0.22-lgraph with a grammar constrained to command phrases
+  plus every installed app name, so "open <app>" can only hear a real
+  app. Gemini speech-to-text then verifies/corrects every non-trivial
+  command (on-device transcript + app names as hints) — in parallel,
+  with a hard ~1.5 s budget: slow network acts on the on-device result
+  instead of waiting. Instant commands (home/back/open exact app)
+  never wait. Both transcripts are logged plainly.
+- **Mishears open nothing:** "open fiscal" shows "No app called fiscal"
+  briefly instead of burning Gemini steps; fuzzy/phonetic matching
+  only opens an app when the match is confident.
+- **Real multi-page app:** Home (big breathing Drop with listening
+  rings, status, last command, start/stop), Setup (animated checklist),
+  Model (key + test + picker), Activity (log), About — bottom nav with
+  animated indicator, page transitions, staggered entrances and press
+  feedback throughout, upstream Freefall palette and logo.
+- **Checklist ticks:** battery/autostart state is re-checked every time
+  setup resumes; where HyperOS gives no reliable read-back (Autostart),
+  "I allowed it" ticks the step manually and is remembered.
+
+## What's new in 0.0.8
+
+Audited against the other open-source Android agents and adopted what
+clearly helps, re-implemented for this codebase (ideas credited below):
+
+- **Instant search router:** "Open YouTube and search …", "Search … on
+  Google", "Search for …" open straight to results — no Gemini wait.
+  Flashlight and volume are instant local commands too.
+- **Set-of-mark screenshots:** when a screenshot is sent, numbered
+  badges matching the element ids are painted on it, so the model
+  picks the exact element instead of guessing coordinates.
+- **Event-driven settle:** after each action Androfall waits until the
+  screen actually stops changing instead of a fixed sleep — faster
+  when still, patient while a new screen loads.
+- **Key vault:** the Gemini API key is encrypted at rest with an
+  Android Keystore AES-256-GCM key (older plaintext keys migrate
+  automatically on first read).
+- **Quick Settings tile** to start/stop Androfall from the shade, and a
+  **hardware kill switch**: double-press Volume Down stops everything.
+- **Wider safety gate:** spoken "yes" is now also required before
+  Send / Submit / Uninstall taps, not only delete/pay/transfer.
+- **HyperOS survival rows** in setup: battery "no restrictions" and
+  Autostart, one tap each.
+
+## Upstream ideas: adopted and skipped
+
+Adopted from [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall)
+(MIT), adapted to Android: cursor companion that flies to the target,
+live partial transcripts beside it, instant command grammar with no model
+call (scroll / open app / type / again / stop), fast on-phone decision
+layer (is this a command? is it risky?) with Gemini as planner, safety
+gate before delete/pay/transfer, stop-anytime, and a no-key dry-run demo.
+
+Deliberately skipped for Android: menu-bar app and hold-to-talk shortcut
+(replaced by the always-listening cursor), mouse/keyboard takeover and
+Esc-to-stop (replaced by accessibility taps, tap/long-press cursor, voice
+"stop"), multi-provider model picker (Gemini-only for now, behind a
+provider interface), continuous screen streaming (too heavy for slow 4G
+and a free key — one small screenshot only when needed), and local
+Whisper (no usable on-phone speech service on the target phones).
