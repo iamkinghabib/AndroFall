@@ -118,7 +118,7 @@ public final class Ui {
 
 
     /**
-     * Androfall's mark (Master's chosen logo): cyan sound rings —
+     * Androfall's mark (Master's chosen logo): purple-to-light-blue drop —
      * broken concentric arcs spiralling into a centre dot, ice-blue
      * inside to cyan outside, on deep navy. 28-unit box, centre (14,14)
      * is the cursor hotspot.
@@ -160,7 +160,7 @@ public final class Ui {
     private static Bitmap logoBitmap;
     private static boolean logoTried;
 
-    /** Master's exact comet-arrow logo image, decoded once. */
+    /** Master's confirmed drop logo image, decoded once. */
     static Bitmap logo(Context c) {
         if (!logoTried) {
             logoTried = true;
@@ -535,7 +535,7 @@ public final class Ui {
                 }
             }
 
-            // Deep-navy disc with cyan sound rings (the logo).
+            // Deep-navy disc with Master's drop logo inside.
             paint.setStyle(Paint.Style.FILL);
             int glowColor;
             float glowR, glowY;
@@ -589,7 +589,7 @@ public final class Ui {
 
     /**
      * The Home button, Shazam-style: one big round deep-navy
-     * circle with cyan sound rings inside it, pulsing listening rings
+     * circle with the drop logo inside it, pulsing listening rings
      * expanding around it while Androfall listens. Tap to start/stop.
      */
     public static class BigDropButton extends View {
@@ -651,7 +651,7 @@ public final class Ui {
             canvas.drawCircle(cx, cy, r, paint);
             paint.setShader(null);
             paint.clearShadowLayer();
-            // Master's exact comet-arrow logo inside the circle.
+            // Master's confirmed drop logo inside the circle.
             if (!drawLogo(canvas, paint, getContext(),
                     cx - r, cy - r, r * 2, r)) {
                 float k = (r * 1.7f) / 28f;

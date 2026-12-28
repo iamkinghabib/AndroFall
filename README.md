@@ -41,8 +41,8 @@ work as a pair: on-device grammar recognition gives instant words, Gemini
 speech-to-text verifies non-trivial commands within a ~1.5 s budget, and
 Gemini Live is only a fallback when on-device recognition is unavailable.
 
-Behaviour and wording follow upstream Freefall; the logo (cyan sound
-rings), colours and companion mark are Androfall's own. Where a
+Behaviour and wording follow upstream Freefall; the logo (purple-to-light-blue
+drop), colours and companion mark are Androfall's own. Where a
 decision exists in the upstream repository, this app follows it. Forced differences, only where Android/HyperOS/Gemini-only
 requires: always-listening companion instead of menu bar + hold-to-talk
 shortcut; accessibility taps instead of mouse/keyboard; tap/long-press the
@@ -270,6 +270,15 @@ install over it.
   by itself instead of getting stuck.
 
 ## What's new in 0.0.12
+
+- **Confirmed final logo:** Habibur Rahman's confirmed logo — a
+  purple-to-light-blue gradient drop with a soft built-in white glow
+  and a little white border + shadow so it pops from the light-blue
+  gradient background — is now the launcher icon (adaptive + legacy
+  and round mipmaps generated from the exact image), the in-app
+  logo, and the Home circle. The app stays shaded purple / blue /
+  light-blue like the logo. Same version (0.0.12), package, and
+  signing key as the crash-fix build below; install over it.
 
 - **Launch-crash hardening:** 0.0.10 and 0.0.11 both died on launch
   on the creator's Redmi (black screen, instantly gone) while 0.0.9
