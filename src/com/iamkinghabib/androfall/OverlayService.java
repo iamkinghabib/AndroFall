@@ -1,0 +1,1815 @@
+package com.iamkinghabib.androfall;
+
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.PixelFormat;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.Locale;
+
+/**
+ * Androfall in the background, the upstream way: a mouse-cursor companion
+ * over whatever app the user is looking at. No bubble. While the cursor is
+ * on, Androfall is ALWAYS listening — local voice-activity detection
+ * segments speech on the phone (silence is discarded, never sent), his
+ * words appear live beside the cursor as he talks, the cursor flies to
+ * each target spot before tapping it, then returns to its rest position
+ * and listening resumes automatically. Tap the cursor to pause/resume,
+ * long-press it (or say "stop", or use the notification) to close, drag
+ * it anywhere.
+ *
+ * Voice input records the mic directly (AudioCapture) and the brain
+ * transcribes it — Android's SpeechRecognizer is not used, because many
+ * phones ship without a usable speech service and it only errors there.
+ *
+ * This build's brain is Gemini only. To add another provider later, change
+ * the one line in {@link #brain()} — nothing else in here is Gemini-specific.
+ */
+public class OverlayService extends Service implements AgentEngine.Listener {
+
+    public static final String ACTION_START = "com.iamkinghabib.androfall.START";
+    public static final String ACTION_SHOW = "com.iamkinghabib.androfall.SHOW";
+    public static final String ACTION_TALK = "com.iamkinghabib.androfall.TALK";
+    public static final String ACTION_STOP = "com.iamkinghabib.androfall.STOP";
+    public static final String ACTION_COMMAND = "com.iamkinghabib.androfall.COMMAND";
+    public static final String EXTRA_COMMAND = "command";
+
+    public static volatile boolean running = false;
+
+    private enum Mode {LISTENING, PAUSED, WORKING, SPEAKING}
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private WindowManager wm;
+    private LinearLayout root;
+    private Ui.CursorView cursor;
+    private TextView label;
+    /** Cursor rest position (bottom-centre until dragged elsewhere). */
+    private int restX = -1;
+    private int restY = -1;
+    private ValueAnimator flyAnimator;
+    private WindowManager.LayoutParams params;
+    private ObjectAnimator pulse;
+
+    private AudioCapture capture;
+    private LiveTranscriber live;
+    private VoskStt vosk;
+    private volatile boolean voskPartialSeen = false;
+    private byte[] pendingWav;
+    private String liveTranscript = "";
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private Mode mode = Mode.PAUSED;
+    private boolean userPaused = false;
+    private String lastTask = "";
+    private String pendingQuestion = null;
+    private boolean listenAfterSpeech = false;
+    private int speechGen = 0;
+    private int commandGen = 0;
+    private int workingGen = 0;
+    // Chunked progressive transcription (when Live interim words don't come)
+    private final java.io.ByteArrayOutputStream utterancePcm =
+            new java.io.ByteArrayOutputStream();
+    private volatile int utteranceId = 0;
+    private volatile boolean utteranceHandled = false;
+    private volatile boolean chunkInFlight = false;
+    private volatile int chunkCount = 0;
+    private volatile long speechStartedAt = 0;
+    private volatile boolean interimSeen = false;
+    private volatile boolean utteranceMediaPlaying = false;
+    private CommandFilter.Kind lastLocalKind = null;
+    private String lastLocalArg = "";
+    private boolean micRetryLogged = false;
+    /** Key-invalid label shown beside the cursor once, not per utterance. */
+    private boolean keyInvalidAnnounced = false;
+    /** On-device transcript waiting on Gemini verification (fallback). */
+    private String pendingFallback = "";
+    private final Runnable micRetry = new Runnable() {
+        @Override
+        public void run() {
+            if (!userPaused && mode == Mode.PAUSED) startListening();
+        }
+    };
+    private static boolean liveNoTranscriptLogged = false;
+    private android.os.PowerManager.WakeLock wakeLock;
+    private final Runnable micWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (userPaused || mode != Mode.LISTENING) return;
+            if (!capture.isRunning()) {
+                LogBook.add("Mic had stopped — restarted it by itself.");
+                capture.start();
+            }
+            ui.postDelayed(this, 3000);
+        }
+    };
+
+    /** Keep the CPU awake while listening so HyperOS cannot freeze the
+     *  mic in the background / inside a game. Released on pause/stop. */
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                android.os.PowerManager pm = (android.os.PowerManager)
+                        getSystemService(POWER_SERVICE);
+                wakeLock = pm.newWakeLock(
+                        android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                        "freefall:listening");
+                wakeLock.setReferenceCounted(false);
+            }
+            if (!wakeLock.isHeld()) wakeLock.acquire(6 * 60 * 60 * 1000L);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {
+        }
+    }
+    private int dots = 0;
+    private final Runnable dotsTick = new Runnable() {
+        @Override
+        public void run() {
+            // No dot animation over the transcript — words stay readable.
+            if (mode == Mode.WORKING && liveTranscript.isEmpty()) {
+                dots = (dots + 1) % 4;
+                String base = label.getText().toString().replaceAll("[.…]+$", "");
+                label.setText(base + (dots == 0 ? "" : "…"));
+                ui.postDelayed(this, 450);
+            }
+        }
+    };
+
+    private BrainProvider brain() {
+        // Gemini only in this build. Future providers plug in here.
+        return new GeminiClient(this);
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        running = true;
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        capture = new AudioCapture(this, captureListener);
+        vosk = new VoskStt(this);
+        vosk.initAsync(VoskStt.appPhrases(this)); // on-device ears + app grammar
+        GeminiClient.setModelChain(Store.cachedModels(this));
+        GeminiClient.setSwitchListener(new GeminiClient.SwitchListener() {
+            @Override
+            public void onModelSwitch(String fromModel, String toModel, String shortReason) {
+                // Remember the working model as the saved selection too.
+                Store.setModel(OverlayService.this, toModel, toModel);
+                String line = shortReason + " — switched model to " + toModel + ".";
+                LogBook.addOnce("switch:" + fromModel + "->" + toModel, line);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mode == Mode.WORKING) setLabel(line, true);
+                    }
+                });
+            }
+        });
+        startForegroundNotification();
+        initTts();
+        AgentEngine.setListener(this);
+        if (Settings.canDrawOverlays(this)) {
+            showCursor();
+        } else {
+            LogBook.add("Display-over-apps permission is off, so the cursor cannot show.");
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            shutdown();
+            return START_NOT_STICKY;
+        }
+        if (root == null && Settings.canDrawOverlays(this)) showCursor();
+        if (ACTION_START.equals(action)) {
+            // The Androfall moment: app goes away, cursor rests, then it listens
+            // continuously for commands.
+            userPaused = false;
+            startListening();
+        } else if (ACTION_TALK.equals(action)) {
+            onCursorTap();
+        } else if (ACTION_COMMAND.equals(action) && intent != null) {
+            String cmd = intent.getStringExtra(EXTRA_COMMAND);
+            if (cmd != null && !cmd.trim().isEmpty()) onHeard(cmd.trim(), true);
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        commandGen++;
+        AgentEngine.stop(null);
+        AgentEngine.setListener(null);
+        if (live != null) { live.cancel(); live = null; }
+        if (capture != null) capture.stop();
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+        }
+        if (root != null && wm != null) {
+            try {
+                wm.removeView(root);
+            } catch (Exception ignored) {
+            }
+            root = null;
+        }
+        super.onDestroy();
+    }
+
+    private void shutdown() {
+        commandGen++;
+        if (live != null) { live.cancel(); live = null; }
+        if (capture != null) capture.stop();
+        releaseWakeLock();
+        AgentEngine.stop("Androfall stopped.");
+        stopForeground(true);
+        stopSelf();
+    }
+
+    // ---------------------------------------------------------------- cursor
+
+    /**
+     * The companion: a small mouse cursor with the live transcript / status
+     * text beside it. Idle it rests unobtrusive at bottom-centre with no
+     * text; while he talks his words appear beside it; while acting it
+     * flies to each target before tapping, then returns to rest.
+     */
+    private void showCursor() {
+        root = Ui.row(this);
+        root.setGravity(android.view.Gravity.TOP);
+
+        cursor = new Ui.CursorView(this);
+        root.addView(cursor, Ui.lp(Ui.dp(this, 44), Ui.dp(this, 44)));
+
+        // Upstream LabelPill/SpeechBubble: light material capsule, ink text.
+        label = Ui.text(this, "", 13, 0xFF15171C, Ui.fontMedium());
+        label.setBackground(Ui.rounded(0xF2FFFFFF, 0x1A15171C, 18, this));
+        label.setElevation(Ui.dp(this, 6));
+        label.setPadding(Ui.dp(this, 12), Ui.dp(this, 7),
+                Ui.dp(this, 12), Ui.dp(this, 7));
+        label.setMaxWidth(Ui.dp(this, 260));
+        label.setMaxLines(5);
+        LinearLayout.LayoutParams labelLp = Ui.lp(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        labelLp.setMargins(Ui.dp(this, 2), Ui.dp(this, 10), 0, 0);
+        label.setVisibility(View.GONE);
+        root.addView(label, labelLp);
+
+        params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        // Rest position: bottom-centre, small and out of the way.
+        restX = dm.widthPixels / 2 - Ui.dp(this, 22);
+        restY = Math.max(0, dm.heightPixels - Ui.dp(this, 150));
+        params.x = restX;
+        params.y = restY;
+
+        attachTouch();
+        try {
+            wm.addView(root, params);
+        } catch (Exception e) {
+            LogBook.add("Could not show the cursor: " + e.getMessage());
+        }
+    }
+
+    private void attachTouch() {
+        root.setOnTouchListener(new View.OnTouchListener() {
+            private float downX, downY;
+            private int startX, startY;
+            private long downAt;
+            private boolean moved;
+            private boolean longPressed;
+            private final Runnable longPress = new Runnable() {
+                @Override
+                public void run() {
+                    if (!moved) {
+                        longPressed = true;
+                        shutdown(); // long-press the cursor closes Androfall
+                    }
+                }
+            };
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        startX = params.x;
+                        startY = params.y;
+                        downAt = System.currentTimeMillis();
+                        moved = false;
+                        longPressed = false;
+                        if (flyAnimator != null) flyAnimator.cancel();
+                        ui.postDelayed(longPress, 650);
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int dx = (int) (e.getRawX() - downX);
+                        int dy = (int) (e.getRawY() - downY);
+                        if (Math.abs(dx) > Ui.dp(OverlayService.this, 8)
+                                || Math.abs(dy) > Ui.dp(OverlayService.this, 8)) {
+                            moved = true;
+                            ui.removeCallbacks(longPress);
+                        }
+                        if (moved) {
+                            android.util.DisplayMetrics dm =
+                                    getResources().getDisplayMetrics();
+                            params.x = clamp(startX + dx, 0,
+                                    Math.max(0, dm.widthPixels - root.getWidth()));
+                            params.y = clamp(startY + dy, 0,
+                                    Math.max(0, dm.heightPixels - root.getHeight()));
+                            updateLayout();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        ui.removeCallbacks(longPress);
+                        if (longPressed) return true;
+                        if (moved) {
+                            restX = params.x; // dropped spot becomes the rest spot
+                            restY = params.y;
+                        } else if (System.currentTimeMillis() - downAt < 650) {
+                            onCursorTap();
+                        }
+                        return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private void updateLayout() {
+        if (root == null || wm == null || params == null) return;
+        try {
+            wm.updateViewLayout(root, params);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    /** Smoothly fly the cursor so its tip lands on (x, y) on screen. */
+    private void flyTo(final int x, final int y, final String text) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (root == null || params == null) return;
+                if (text != null) setLabel(text, true);
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                final int fromX = params.x;
+                final int fromY = params.y;
+                final int toX = clamp(x - Ui.dp(OverlayService.this, 22), 0,
+                        Math.max(0, dm.widthPixels - Ui.dp(OverlayService.this, 44)));
+                final int toY = clamp(y - Ui.dp(OverlayService.this, 22), 0,
+                        Math.max(0, dm.heightPixels - Ui.dp(OverlayService.this, 44)));
+                if (flyAnimator != null) flyAnimator.cancel();
+                flyAnimator = ValueAnimator.ofFloat(0f, 1f);
+                flyAnimator.setDuration(480);
+                flyAnimator.setInterpolator(
+                        new android.view.animation.DecelerateInterpolator(1.6f));
+                flyAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                    @Override
+                    public void onAnimationUpdate(ValueAnimator a) {
+                        float t = (Float) a.getAnimatedValue();
+                        params.x = Math.round(fromX + (toX - fromX) * t);
+                        params.y = Math.round(fromY + (toY - fromY) * t);
+                        updateLayout();
+                    }
+                });
+                flyAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(android.animation.Animator animation) {
+                        // Little press dip when it lands on the target.
+                        if (cursor != null) {
+                            cursor.setPressedLook(true);
+                            ui.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (cursor != null) cursor.setPressedLook(false);
+                                }
+                            }, 180);
+                        }
+                    }
+                });
+                flyAnimator.start();
+            }
+        });
+    }
+
+    /** Glide back to the rest position when idle again. */
+    private void returnToRest() {
+        if (restX < 0) return;
+        flyTo(restX + Ui.dp(this, 22), restY + Ui.dp(this, 22), null);
+    }
+
+    private void setMode(final Mode m, final String text) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                mode = m;
+                if (pulse != null) {
+                    pulse.cancel();
+                    pulse = null;
+                }
+                if (cursor != null) {
+                    cursor.setScaleX(1f);
+                    cursor.setScaleY(1f);
+                    cursor.setAlpha(1f);
+                    cursor.setState(m == Mode.LISTENING ? Ui.CursorView.LISTENING
+                            : m == Mode.PAUSED ? Ui.CursorView.PAUSED
+                            : Ui.CursorView.WORKING);
+                }
+                ui.removeCallbacks(dotsTick);
+                if (m == Mode.LISTENING) {
+                    // Idle: just the small cursor at rest, no text beside it
+                    // (unless words are already showing).
+                    if (liveTranscript.isEmpty()) {
+                        setLabel(null, false);
+                        returnToRest();
+                    } else if (text != null) {
+                        setLabel(text, true);
+                    }
+                    if (cursor != null) {
+                        pulse = ObjectAnimator.ofFloat(cursor, "scaleX", 1f, 1.12f);
+                        pulse.setDuration(550);
+                        pulse.setRepeatMode(ValueAnimator.REVERSE);
+                        pulse.setRepeatCount(ValueAnimator.INFINITE);
+                        pulse.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                            @Override
+                            public void onAnimationUpdate(ValueAnimator a) {
+                                float s = (Float) a.getAnimatedValue();
+                                cursor.setScaleY(s);
+                            }
+                        });
+                        pulse.start();
+                    }
+                } else if (text != null) {
+                    setLabel(text, m == Mode.WORKING || m == Mode.SPEAKING);
+                }
+                if (m == Mode.WORKING) {
+                    ui.postDelayed(dotsTick, 450);
+                    final int gen = ++workingGen;
+                    // Never stick on a working label: if no state change
+                    // arrives in time, stop and go back to Listening.
+                    ui.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (gen == workingGen && mode == Mode.WORKING
+                                    && !userPaused) {
+                                LogBook.add("Took too long — back to listening.");
+                                commandGen++;
+                                AgentEngine.stop(null);
+                                startListening();
+                            }
+                        }
+                    }, 120000); // slow 4G + model retries need room
+                } else {
+                    workingGen++;
+                }
+            }
+        });
+    }
+
+    /**
+     * Text beside the cursor: his live words while he talks, the action
+     * while working. Null/empty hides it — idle is just the cursor.
+     */
+    private void setLabel(final String text, final boolean expanded) {
+        if (label == null) return;
+        Runnable apply = new Runnable() {
+            @Override
+            public void run() {
+                if (label == null) return;
+                if (text == null || text.isEmpty()
+                        || text.equals("Listening…") && liveTranscript.isEmpty()
+                        && mode == Mode.LISTENING) {
+                    // While working, "Listening…" with dots is the progress
+                    // sign; while idle-listening, no text at all.
+                    if (mode != Mode.WORKING) {
+                        label.setVisibility(View.GONE);
+                        return;
+                    }
+                }
+                label.setVisibility(View.VISIBLE);
+                label.setText(text);
+                label.setTextSize(expanded ? 15 : 13);
+                label.setMaxWidth(Ui.dp(OverlayService.this, expanded ? 280 : 220));
+                label.setMaxLines(expanded ? 5 : 3);
+                label.setEllipsize(expanded ? null
+                        : android.text.TextUtils.TruncateAt.END);
+                // Keep the whole companion on screen as the text grows.
+                if (root != null) {
+                    root.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            android.util.DisplayMetrics dm =
+                                    getResources().getDisplayMetrics();
+                            params.x = clamp(params.x, 0,
+                                    Math.max(0, dm.widthPixels - root.getWidth()));
+                            params.y = clamp(params.y, 0,
+                                    Math.max(0, dm.heightPixels - root.getHeight()));
+                            updateLayout();
+                        }
+                    });
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run();
+        else ui.post(apply);
+    }
+
+    // ----------------------------------------------------------------- voice
+
+    /** Tap cursor = pause/resume. While working, tap stops the task and pauses. */
+    private void onCursorTap() {
+        if (mode == Mode.LISTENING) {
+            userPaused = true;
+            if (live != null) { live.cancel(); live = null; }
+            capture.stop();
+            releaseWakeLock();
+            setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+        } else if (mode == Mode.PAUSED) {
+            userPaused = false;
+            startListening();
+        } else if (mode == Mode.WORKING || AgentEngine.isRunning()) {
+            commandGen++;
+            userPaused = true;
+            AgentEngine.stop("Stopped by you.");
+            setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+        } else if (mode == Mode.SPEAKING) {
+            userPaused = true;
+            listenAfterSpeech = false;
+            speechGen++;
+            if (tts != null) tts.stop();
+            setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+        }
+    }
+
+    private void askAndListen(String question) {
+        setMode(Mode.SPEAKING, question);
+        speak(question, true);
+    }
+
+    /** Begin (or resume) continuous listening, unless the user paused it. */
+    private void startListening() {
+        if (userPaused) {
+            setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+            return;
+        }
+        if (AudioCapture.micBusyWithCall(this)) {
+            setMode(Mode.PAUSED, "Mic busy — will retry by itself");
+            if (!micRetryLogged) {
+                micRetryLogged = true;
+                LogBook.add("Mic is busy (a call is using it). Androfall will "
+                        + "start listening by itself when the call ends.");
+            }
+            ui.removeCallbacks(micRetry);
+            ui.postDelayed(micRetry, 5000);
+            return;
+        }
+        micRetryLogged = false;
+        if (KeyGate.isValid(this, Store.apiKey(this))) keyInvalidAnnounced = false;
+        setMode(Mode.LISTENING, "Listening…");
+        // Pre-warm DNS/TLS so Gemini verification is snappy; Live only
+        // pre-warms when on-device ears are unavailable (see ensureLive).
+        GeminiClient.prewarm(this, Store.apiKey(this));
+        ensureLive();
+        capture.start();
+        acquireWakeLock();
+        // Periodic watchdog: a stop/resume race (e.g. right after
+        // launching a game) must never leave the mic dead while the
+        // cursor is on. Checked every 3 s for as long as we listen.
+        ui.removeCallbacks(micWatchdog);
+        ui.postDelayed(micWatchdog, 3000);
+    }
+
+    /**
+     * Gemini Live is the fallback ears only. When on-device recognition
+     * is ready it gives instant words and Gemini verifies whole-audio
+     * within a hard budget — streaming Live as well would double the
+     * network and, with a bad key, spam model switches. A known-bad key
+     * never connects at all.
+     */
+    private void ensureLive() {
+        if (vosk != null && vosk.isReady()) return;
+        String key = Store.apiKey(this);
+        if (!KeyGate.geminiAllowed(this, key)) return;
+        if (live == null || live.isDead()) {
+            live = new LiveTranscriber(this, key, liveListener());
+        }
+        live.start();
+    }
+
+    /** Show the bad-key message beside the cursor once, then listen on. */
+    private void announceKeyInvalidOnce() {
+        if (!keyInvalidAnnounced) {
+            keyInvalidAnnounced = true;
+            setMode(Mode.WORKING, KeyGate.INVALID_MESSAGE);
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!userPaused && mode == Mode.WORKING) {
+                        liveTranscript = "";
+                        startListening();
+                    }
+                }
+            }, 2200);
+        } else {
+            liveTranscript = "";
+            startListening();
+        }
+    }
+
+    private final AudioCapture.Listener captureListener = new AudioCapture.Listener() {
+        @Override
+        public void onSpeechStart() {
+            utteranceId++;
+            utteranceHandled = false;
+            chunkCount = 0;
+            interimSeen = false;
+            voskPartialSeen = false;
+            if (vosk != null) vosk.begin();
+            speechStartedAt = System.currentTimeMillis();
+            synchronized (utterancePcm) { utterancePcm.reset(); }
+            scheduleChunkCheck(utteranceId);
+            // Begin the Live utterance NOW, on the capture thread: posting
+            // to the UI first meant the opening PCM arrived before the
+            // utterance existed and the first words were dropped.
+            if (!userPaused) {
+                liveTranscript = "";
+                ensureLive();
+                if (live != null) live.beginUtterance();
+            }
+            final int gen = commandGen;
+            ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (gen != commandGen || userPaused) return;
+                    setMode(Mode.LISTENING, "Listening…");
+                }
+            });
+        }
+
+        @Override
+        public void onPcm(byte[] pcm) {
+            synchronized (utterancePcm) {
+                if (utterancePcm.size() < 16000 * 2 * 25) {
+                    utterancePcm.write(pcm, 0, pcm.length);
+                }
+            }
+            // On-device partials first: instant words beside the cursor.
+            if (vosk != null && vosk.isReady()) {
+                String partial = vosk.feed(pcm);
+                if (partial != null && !utteranceHandled) {
+                    voskPartialSeen = true;
+                    interimSeen = true; // no chunk fallback needed
+                    final String text = partial;
+                    final int id = utteranceId;
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (userPaused || utteranceHandled) return;
+                            liveTranscript = text;
+                            setLabel("\u201c" + text + "\u201d", true);
+                            maybeEarlyLocal(text, id);
+                        }
+                    });
+                }
+            }
+            LiveTranscriber l = live;
+            if (l != null) l.sendPcm(pcm);
+        }
+
+        @Override
+        public void onSpeechEnd(final byte[] wav, final boolean valid,
+                                final boolean mediaPlaying, final double peakRms) {
+            utteranceMediaPlaying = mediaPlaying;
+            if (!valid) {
+                // Just a noise: end the live utterance quietly, keep the
+                // warm session, capture keeps listening.
+                if (live != null) live.finish();
+                return;
+            }
+            capture.stop(); // mic closed while transcribing/acting
+            // Paired listening: on-device (lgraph + grammar) gives the
+            // instant words; Gemini speech-to-text verifies every
+            // non-trivial command before acting, raced against a hard
+            // ~1.5 s budget so it never feels slow. Instant exact
+            // commands (home/back/open exact app) never wait at all.
+            // With a bad key, the on-device grammar result stands.
+            if (vosk != null && vosk.isReady() && !utteranceHandled) {
+                final VoskStt.Result vr = vosk.finish();
+                if (!vr.text.isEmpty()) {
+                    CommandFilter.Verdict verdict = CommandFilter.classify(vr.text);
+                    boolean clear = verdict.kind != CommandFilter.Kind.IGNORE;
+                    boolean confident = vr.confidence < 0 || vr.confidence >= 0.62;
+                    if (mediaPlaying && vr.confidence >= 0
+                            && vr.confidence < 0.45 && !clear) {
+                        // Speech-like game noise, not Master: silent.
+                        if (live != null) live.abandonUtterance();
+                        liveTranscript = "";
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() { startListening(); }
+                        });
+                        return;
+                    }
+                    LogBook.add("Heard on-device: \u201c" + vr.text + "\u201d");
+                    final String heard = vr.text;
+                    final int gen = commandGen;
+                    if (clear && isInstantExact(verdict)) {
+                        utteranceHandled = true;
+                        if (live != null) live.abandonUtterance();
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!userPaused) onHeard(heard, false);
+                            }
+                        });
+                        return;
+                    }
+                    if (!clear && vr.confidence >= 0.72) {
+                        if (live != null) live.abandonUtterance();
+                        liveTranscript = "";
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() { startListening(); }
+                        });
+                        return;
+                    }
+                    if (KeyGate.geminiAllowed(OverlayService.this,
+                            Store.apiKey(OverlayService.this))) {
+                        // Verify/correct with Gemini STT, hints included.
+                        if (live != null) live.abandonUtterance();
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!userPaused) {
+                                    verifyWithGemini(wav, gen, heard);
+                                }
+                            }
+                        });
+                        return;
+                    }
+                    // Key missing/invalid: local grammar result stands.
+                    if (live != null) live.abandonUtterance();
+                    if (clear) {
+                        utteranceHandled = true;
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!userPaused) onHeard(heard, false);
+                            }
+                        });
+                    } else {
+                        liveTranscript = "";
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() { startListening(); }
+                        });
+                    }
+                    return;
+                }
+                // On-device heard nothing: Gemini may still catch it,
+                // but only with a usable key.
+                if (!KeyGate.geminiAllowed(OverlayService.this,
+                        Store.apiKey(OverlayService.this))) {
+                    liveTranscript = "";
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() { startListening(); }
+                    });
+                    return;
+                }
+            }
+            pendingWav = wav;
+            pendingFallback = "";
+            final int gen = commandGen;
+            ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (gen != commandGen) return;
+                    if (!KeyGate.geminiAllowed(OverlayService.this,
+                            Store.apiKey(OverlayService.this))) {
+                        pendingWav = null;
+                        if (live != null) live.abandonUtterance();
+                        announceKeyInvalidOnce();
+                        return;
+                    }
+                    // His words, or just Listening with animated dots.
+                    // Never a placeholder like "Heard you…".
+                    setMode(Mode.WORKING,
+                            liveTranscript.isEmpty() ? "Listening…" : "“" + liveTranscript + "”");
+                    LiveTranscriber l = live;
+                    if (l != null) {
+                        l.finish();
+                    } else {
+                        transcribeAndRun(wav, gen);
+                    }
+                }
+            });
+        }
+
+        @Override
+        public void onMicSource(String message) {
+            LogBook.add(message);
+        }
+
+        @Override
+        public void onMicProblem(final String message) {
+            ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (userPaused) return;
+                    LogBook.add(message);
+                    if (message.toLowerCase().contains("permission")) {
+                        userPaused = true; // setup problem, not a transient one
+                        setMode(Mode.PAUSED, message);
+                        return;
+                    }
+                    // Transient (call using the mic etc.): retry by itself.
+                    setMode(Mode.PAUSED, message);
+                    ui.removeCallbacks(micRetry);
+                    ui.postDelayed(micRetry, 5000);
+                }
+            });
+        }
+    };
+
+    private LiveTranscriber.Listener liveListener() {
+        return new LiveTranscriber.Listener() {
+            @Override
+            public void onInterim(final String text) {
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (userPaused || utteranceHandled || voskPartialSeen) return;
+                        interimSeen = true;
+                        liveTranscript = text;
+                        // Words appear live beside the cursor.
+                        setLabel("“" + text + "”", true);
+                        maybeEarlyLocal(text, utteranceId);
+                    }
+                });
+            }
+
+            @Override
+            public void onDone(final String transcript) {
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (userPaused) return;
+                        String heard = transcript == null ? "" : transcript.trim();
+                        if (heard.isEmpty()) {
+                            if (pendingWav != null) {
+                                transcribeAndRun(pendingWav, commandGen);
+                            } else if (mode == Mode.WORKING) {
+                                startListening();
+                            }
+                            return;
+                        }
+                        pendingWav = null;
+                        LogBook.add("Heard: “" + heard + "”");
+                        onHeard(heard, false);
+                    }
+                });
+            }
+
+            @Override
+            public void onError(final String shortReason, final String detail) {
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (live != null && live.isDead()) live = null;
+                        if (userPaused) return;
+                        boolean noTranscript = detail != null
+                                && detail.contains("no transcript");
+                        if (noTranscript) {
+                            // Silent fallback; log this once, never spam.
+                            if (!liveNoTranscriptLogged) {
+                                liveNoTranscriptLogged = true;
+                                LogBook.add(detail + " Falling back to whole-audio "
+                                        + "transcription.");
+                            }
+                        } else if (detail != null && detail.contains(
+                                "Gemini key not valid")) {
+                            // Terminal: no whole-audio retry with a bad key.
+                            pendingWav = null;
+                            announceKeyInvalidOnce();
+                            return;
+                        } else {
+                            LogBook.addOnce("live:" + shortReason, detail);
+                        }
+                        if (pendingWav != null) {
+                            transcribeAndRun(pendingWav, commandGen);
+                        } else if (mode == Mode.WORKING) {
+                            startListening();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onModelSwitch(String fromModel, String toModel, String shortReason) {
+                String line = shortReason + " — switched live model to " + toModel + ".";
+                LogBook.addOnce("live-switch:" + fromModel + "->" + toModel, line);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (liveTranscript.isEmpty()) setLabel(line, true);
+                    }
+                });
+            }
+        };
+    }
+
+    /**
+     * Instant commands that never wait for Gemini: exact local phrases
+     * and opening an app whose name matched exactly. Everything else is
+     * non-trivial and gets Gemini verification (within the budget).
+     */
+    private boolean isInstantExact(CommandFilter.Verdict verdict) {
+        switch (verdict.kind) {
+            case HOME: case BACK: case RECENTS:
+            case SCROLL_UP: case SCROLL_DOWN:
+            case FLASHLIGHT: case VOLUME:
+            case STOP_LISTENING: case CLOSE: case REPEAT:
+                return true;
+            case OPEN_APP:
+                // Grammar constrains "open <app>" to real installed
+                // names, so a confident fuzzy match is safe to launch
+                // instantly — never wait on Gemini to open an app.
+                return AppMatcher.match(verdict.argument,
+                        InstalledApps.list(this)) != null;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Gemini speech-to-text verification, snappy by design: it runs in
+     * parallel while the on-device words are shown, with the on-device
+     * transcript + installed app names as hints. Hard budget ~1.5 s —
+     * if Gemini has not answered by then, act on the on-device result
+     * and ignore the late answer. If they disagree in time, Gemini's
+     * transcript wins for meaning. Both transcripts are logged plainly.
+     */
+    private void verifyWithGemini(byte[] wav, int gen, String onDeviceText) {
+        pendingWav = wav;
+        pendingFallback = onDeviceText;
+        liveTranscript = onDeviceText;
+        setMode(Mode.WORKING, "\u201c" + onDeviceText + "\u201d");
+        final int budgetGen = gen;
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (budgetGen != commandGen || userPaused || utteranceHandled) return;
+                utteranceHandled = true;
+                pendingWav = null;
+                String fallback = pendingFallback;
+                pendingFallback = "";
+                LogBook.add("Gemini verify slow (>1.5s) — acting on "
+                        + "on-device: \u201c" + fallback + "\u201d");
+                onHeard(fallback, false);
+            }
+        }, 1500);
+        transcribeAndRun(wav, gen, onDeviceText);
+    }
+
+    private void transcribeAndRun(final byte[] wav, final int gen) {
+        transcribeAndRun(wav, gen, "");
+    }
+
+    /**
+     * Whole-audio Gemini transcription. Audio is silence-trimmed and
+     * compressed (AAC ~2 KB/s) — smallest payload. With an on-device
+     * fallback, any Gemini failure (including a refused key) simply
+     * acts on the on-device result; the key gate stops all retries.
+     */
+    private void transcribeAndRun(final byte[] wav, final int gen,
+                                  final String onDeviceText) {
+        final String key = Store.apiKey(this);
+        if (!KeyGate.geminiAllowed(this, key)) {
+            pendingWav = null;
+            if (onDeviceText != null && !onDeviceText.isEmpty()
+                    && !utteranceHandled) {
+                utteranceHandled = true;
+                pendingFallback = "";
+                onHeard(onDeviceText, false);
+            } else if (key.isEmpty()) {
+                setMode(Mode.WORKING, "Add your Gemini key in Androfall");
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!userPaused && mode == Mode.WORKING) startListening();
+                    }
+                }, 1800);
+            } else {
+                announceKeyInvalidOnce();
+            }
+            return;
+        }
+        final String model = Store.model(this);
+        final String hint = onDeviceText == null || onDeviceText.isEmpty() ? null
+                : "On-device recognizer heard: \"" + onDeviceText + "\". "
+                + "Installed apps: " + InstalledApps.namesHint(this, 80) + ".";
+        setMode(Mode.WORKING,
+                liveTranscript.isEmpty() ? "Listening…" : "“" + liveTranscript + "”");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                byte[] pcm = wav.length > 44
+                        ? java.util.Arrays.copyOfRange(wav, 44, wav.length) : wav;
+                pcm = AudioCompressor.trimSilence(pcm);
+                byte[] aac = AudioCompressor.toAac(pcm);
+                BrainProvider.Result r;
+                if (aac != null) {
+                    r = brain().transcribe(key, model,
+                            Base64.encodeToString(aac, Base64.NO_WRAP),
+                            "audio/aac", hint);
+                    // One WAV retry only when the format itself was
+                    // rejected — never for a bad key/quota/network, where
+                    // retrying just spams and burns data.
+                    if (r.error != null && r.httpCode == 400 && !r.keyInvalid) {
+                        byte[] small = AudioCompressor.toWav8k(pcm);
+                        r = brain().transcribe(key, model,
+                                Base64.encodeToString(small, Base64.NO_WRAP),
+                                "audio/wav", hint);
+                    }
+                } else {
+                    byte[] small = AudioCompressor.toWav8k(pcm);
+                    r = brain().transcribe(key, model,
+                            Base64.encodeToString(small, Base64.NO_WRAP),
+                            "audio/wav", hint);
+                }
+                final BrainProvider.Result result = r;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (gen != commandGen || userPaused) return;
+                        String geminiText = result.error == null && result.text != null
+                                ? result.text.trim() : "";
+                        if (utteranceHandled) {
+                            // Budget already acted on the on-device result.
+                            if (!geminiText.isEmpty()) {
+                                LogBook.add("Gemini heard (late, ignored): \u201c"
+                                        + geminiText + "\u201d");
+                            }
+                            return;
+                        }
+                        utteranceHandled = true;
+                        pendingWav = null;
+                        String fallback = pendingFallback;
+                        pendingFallback = "";
+                        if (!geminiText.isEmpty()) {
+                            LogBook.add("Gemini heard: \u201c" + geminiText + "\u201d");
+                            onHeard(geminiText, false);
+                            return;
+                        }
+                        if (fallback != null && !fallback.isEmpty()) {
+                            if (result.keyInvalid) {
+                                boolean alreadyAnnounced = keyInvalidAnnounced;
+                                announceKeyInvalidOnce();
+                                // Still act on the on-device command.
+                                ui.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (!userPaused) onHeard(fallback, false);
+                                    }
+                                }, alreadyAnnounced ? 400 : 2300);
+                            } else {
+                                LogBook.add("Gemini verify gave nothing ("
+                                        + (result.shortError != null
+                                        ? result.shortError : "empty")
+                                        + ") — acting on on-device: \u201c"
+                                        + fallback + "\u201d");
+                                onHeard(fallback, false);
+                            }
+                            return;
+                        }
+                        if (result.error != null) {
+                            if (result.keyInvalid) {
+                                announceKeyInvalidOnce();
+                                return;
+                            }
+                            String shortReason = result.shortError != null
+                                    ? result.shortError : "Gemini problem";
+                            LogBook.addOnce("transcribe:" + shortReason,
+                                    result.error + " Back to listening by itself.");
+                            setMode(Mode.WORKING, shortReason + " — listening again");
+                            ui.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!userPaused && mode == Mode.WORKING) {
+                                        liveTranscript = "";
+                                        startListening();
+                                    }
+                                }
+                            }, 1800);
+                            return;
+                        }
+                        liveTranscript = "";
+                        startListening();
+                    }
+                });
+            }
+        }, "freefall-transcribe").start();
+    }
+
+    /**
+     * Upstream Freefall checks partial transcripts while you speak and
+     * starts as soon as the request is complete. Android version: if the
+     * live words already form a complete instant command (home / back /
+     * scroll / open app / stop) and stay unchanged for 600 ms, act now
+     * instead of waiting for the silence endpoint.
+     */
+    private void maybeEarlyLocal(final String text, final int id) {
+        CommandFilter.Verdict verdict = CommandFilter.classify(text);
+        // Early action only for instant exact commands. "open fiscal"
+        // (a mishear, no such app) must never act early — it waits for
+        // the final transcript + Gemini verification.
+        if (!isInstantExact(verdict)) return;
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (id != utteranceId || utteranceHandled || userPaused) return;
+                if (!text.equals(liveTranscript)) return; // still talking/changing
+                utteranceHandled = true;
+                pendingWav = null;
+                capture.stop();
+                if (live != null) live.abandonUtterance();
+                LogBook.add("Acting on the complete command as spoken: \"" + text + "\"");
+                onHeard(text, false);
+            }
+        }, 350);
+    }
+
+    /**
+     * If Live interim words have not appeared after ~2.5 s of speech, send
+     * a compressed chunk for transcription so his words still show
+     * progressively beside the cursor. Capped, one at a time.
+     */
+    private void scheduleChunkCheck(final int id) {
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (id != utteranceId || utteranceHandled || userPaused) return;
+                if (vosk != null && vosk.isReady()) return; // words already instant
+                if (!KeyGate.geminiAllowed(OverlayService.this,
+                        Store.apiKey(OverlayService.this))) return;
+                if (interimSeen || chunkInFlight || chunkCount >= 3) return;
+                if (System.currentTimeMillis() - speechStartedAt < 4000) {
+                    scheduleChunkCheck(id);
+                    return;
+                }
+                final byte[] pcm;
+                synchronized (utterancePcm) { pcm = utterancePcm.toByteArray(); }
+                if (pcm.length < 16000 * 2 * 2) { scheduleChunkCheck(id); return; }
+                final String key = Store.apiKey(OverlayService.this);
+                if (key.isEmpty()) return;
+                chunkInFlight = true;
+                chunkCount++;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        byte[] aac = AudioCompressor.toAac(pcm);
+                        BrainProvider.Result r = aac != null
+                                ? brain().transcribe(key, Store.model(OverlayService.this),
+                                        Base64.encodeToString(aac, Base64.NO_WRAP), "audio/aac")
+                                : brain().transcribe(key, Store.model(OverlayService.this),
+                                        Base64.encodeToString(
+                                                AudioCompressor.toWav8k(pcm), Base64.NO_WRAP),
+                                        "audio/wav");
+                        final String text = r.error == null && r.text != null
+                                ? r.text.trim() : "";
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                chunkInFlight = false;
+                                if (id != utteranceId || utteranceHandled || userPaused) return;
+                                if (!text.isEmpty() && !interimSeen) {
+                                    liveTranscript = text;
+                                    setLabel("\u201c" + text + "\u201d", true);
+                                    maybeEarlyLocal(text, id);
+                                }
+                                scheduleChunkCheck(id);
+                            }
+                        });
+                    }
+                }, "freefall-chunk").start();
+            }
+        }, 900);
+    }
+
+    /**
+     * One utterance, one fresh command. Non-commands are ignored silently.
+     * A new command always overrides a pending question — it is never glued
+     * onto the old task. Only a short non-command answer continues a task
+     * Androfall genuinely had to ask about.
+     */
+    private void onHeard(String heard, boolean typed) {
+        CommandFilter.Verdict verdict = CommandFilter.classify(heard);
+        if (pendingQuestion != null && !typed
+                && pendingQuestion.contains("Say yes to confirm")) {
+            String answer = CommandFilter.normalize(heard);
+            pendingQuestion = null;
+            if (answer.equals("yes") || answer.equals("confirm")
+                    || answer.equals("do it") || answer.equals("yes do it")) {
+                LogBook.add("You confirmed the risky action.");
+                runCommand(lastTask, heard, true);
+                return;
+            }
+            LogBook.add("Risky action not confirmed — cancelled.");
+            liveTranscript = "";
+            startListening();
+            return;
+        }
+        if (pendingQuestion != null && !typed) {
+            boolean clearCommand = verdict.kind != CommandFilter.Kind.IGNORE;
+            String question = pendingQuestion;
+            pendingQuestion = null;
+            if (!clearCommand) {
+                // Short answer to a necessary question: continue that task.
+                runCommand(lastTask + ". Answer to your question \"" + question
+                        + "\": " + heard, heard);
+                return;
+            }
+            // New command wins; the old question is dropped, not glued on.
+        }
+        switch (verdict.kind) {
+            case IGNORE:
+                if (!typed) {
+                    LogBook.add("Ignored (not a command): \"" + heard + "\"");
+                    liveTranscript = "";
+                    startListening(); // silent, straight back to listening
+                    return;
+                }
+                runCommand(heard, heard);
+                return;
+            case STOP_LISTENING:
+                LogBook.add("Heard: \"" + heard + "\" — pausing listening.");
+                userPaused = true;
+                capture.stop();
+                setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+                return;
+            case CLOSE:
+                LogBook.add("Heard: \"" + heard + "\" — closing Androfall.");
+                shutdown();
+                return;
+            case HOME:
+            case BACK:
+            case RECENTS:
+            case SCROLL_UP:
+            case SCROLL_DOWN:
+            case OPEN_APP:
+            case TYPE_TEXT:
+            case REPEAT:
+                runLocal(verdict, heard);
+                return;
+            case PLAY_MUSIC:
+            case OPEN_SEARCH:
+            case FLASHLIGHT:
+            case VOLUME:
+                runLocal(verdict, heard);
+                return;
+            default:
+                runCommand(heard, heard);
+        }
+    }
+
+    /** Instant on-phone commands: no Gemini round-trip, one step, done. */
+    private void runLocal(CommandFilter.Verdict verdict, String heard) {
+        capture.stop();
+        AgentService svc = AgentService.instance;
+        String label;
+        String logLine;
+        switch (verdict.kind) {
+            case HOME:
+                if (!needAccessibility(svc)) return;
+                svc.global(android.accessibilityservice.AccessibilityService
+                        .GLOBAL_ACTION_HOME);
+                label = "Home";
+                logLine = "Pressed Home (local, instant).";
+                break;
+            case BACK:
+                if (!needAccessibility(svc)) return;
+                svc.global(android.accessibilityservice.AccessibilityService
+                        .GLOBAL_ACTION_BACK);
+                label = "Back";
+                logLine = "Pressed Back (local, instant).";
+                break;
+            case RECENTS:
+                if (!needAccessibility(svc)) return;
+                svc.global(android.accessibilityservice.AccessibilityService
+                        .GLOBAL_ACTION_RECENTS);
+                label = "Recent apps";
+                logLine = "Opened recent apps (local, instant).";
+                break;
+            case SCROLL_DOWN:
+            case SCROLL_UP: {
+                if (!needAccessibility(svc)) return;
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                int cx = dm.widthPixels / 2;
+                flyTo(cx, dm.heightPixels / 2,
+                        verdict.kind == CommandFilter.Kind.SCROLL_DOWN
+                                ? "Scrolling down…" : "Scrolling up…");
+                if (verdict.kind == CommandFilter.Kind.SCROLL_DOWN) {
+                    svc.swipe(cx, dm.heightPixels * 72 / 100, cx,
+                            dm.heightPixels * 30 / 100, 300);
+                    label = "Scrolled down";
+                } else {
+                    svc.swipe(cx, dm.heightPixels * 30 / 100, cx,
+                            dm.heightPixels * 72 / 100, 300);
+                    label = "Scrolled up";
+                }
+                logLine = label + " (local, instant).";
+                break;
+            }
+            case TYPE_TEXT: {
+                if (!needAccessibility(svc)) return;
+                String err = svc.typeText(null, verdict.argument);
+                if (err != null) {
+                    LogBook.add(err);
+                    label = "No text field selected";
+                    logLine = err;
+                    break;
+                }
+                label = "Typed";
+                logLine = "Typed \"" + verdict.argument + "\" (local, instant).";
+                break;
+            }
+            case REPEAT: {
+                if (lastLocalKind == CommandFilter.Kind.SCROLL_DOWN
+                        || lastLocalKind == CommandFilter.Kind.SCROLL_UP) {
+                    runLocal(new CommandFilter.Verdict(lastLocalKind, lastLocalArg), heard);
+                } else {
+                    LogBook.add("Nothing to repeat yet.");
+                    liveTranscript = "";
+                    startListening();
+                }
+                return;
+            }
+            case PLAY_MUSIC: {
+                String what = verdict.argument;
+                String how = playMusic(what);
+                label = "Playing " + what + "…";
+                logLine = "Playing \"" + what + "\" (" + how + ").";
+                break;
+            }
+            case OPEN_SEARCH: {
+                String[] parts = verdict.argument.split("\t", 2);
+                String target = parts[0];
+                String query = parts.length > 1 ? parts[1] : "";
+                openSearch(target, query);
+                label = "Searching " + query + "…";
+                logLine = "Searching \"" + query + "\" on " + target
+                        + " (local, instant).";
+                break;
+            }
+            case FLASHLIGHT: {
+                boolean on = verdict.argument.equals("on");
+                String err = setFlashlight(on);
+                label = err == null ? ("Flashlight " + verdict.argument)
+                        : "Flashlight unavailable";
+                logLine = err == null
+                        ? "Flashlight " + verdict.argument + " (local, instant)."
+                        : err;
+                break;
+            }
+            case VOLUME: {
+                changeVolume(verdict.argument);
+                label = "Volume " + verdict.argument;
+                logLine = "Volume " + verdict.argument + " (local, instant).";
+                break;
+            }
+            case OPEN_APP: {
+                String err;
+                if (svc != null) {
+                    err = svc.openApp(verdict.argument);
+                } else {
+                    err = openAppLocal(verdict.argument);
+                }
+                if (err != null) {
+                    // No confident app match (likely a mishear): say so
+                    // briefly, open nothing, burn no Gemini steps.
+                    LogBook.add(err + ".");
+                    liveTranscript = "";
+                    setMode(Mode.WORKING, err);
+                    ui.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!userPaused && mode == Mode.WORKING) {
+                                startListening();
+                            }
+                        }
+                    }, 1600);
+                    return;
+                }
+                label = "Opening " + verdict.argument + "…";
+                logLine = "Opening " + verdict.argument + " (local, instant).";
+                break;
+            }
+            default:
+                return;
+        }
+        if (verdict.kind != CommandFilter.Kind.REPEAT) {
+            lastLocalKind = verdict.kind;
+            lastLocalArg = verdict.argument;
+        }
+        LogBook.add(logLine);
+        setMode(Mode.WORKING, label);
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!userPaused && mode == Mode.WORKING) startListening();
+            }
+        }, 500);
+    }
+
+    private boolean needAccessibility(AgentService svc) {
+        if (svc != null) return true;
+        LogBook.add("Accessibility is OFF. Turn on Androfall in Accessibility settings first.");
+        setMode(Mode.WORKING, "Accessibility is off — listening again");
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!userPaused && mode == Mode.WORKING) startListening();
+            }
+        }, 1800);
+        return false;
+    }
+
+    /**
+     * Play music in one step with whatever exists on the phone: the
+     * Android media-play-from-search intent (any music app), else a
+     * YouTube search, else a web search. Never dead-ends on one missing
+     * app the way "App not found: YouTube Music" did.
+     */
+    /** Instant search deep link: YouTube results, Google, or web. */
+    private void openSearch(String target, String query) {
+        String q = android.net.Uri.encode(query);
+        String url;
+        if (target.equals("youtube")) {
+            url = "https://www.youtube.com/results?search_query=" + q;
+        } else {
+            url = "https://www.google.com/search?q=" + q;
+        }
+        Intent i = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            LogBook.add("Could not open search: " + e.getMessage());
+        }
+    }
+
+    private String setFlashlight(boolean on) {
+        try {
+            android.hardware.camera2.CameraManager cm =
+                    (android.hardware.camera2.CameraManager)
+                            getSystemService(CAMERA_SERVICE);
+            for (String id : cm.getCameraIdList()) {
+                Boolean flash = cm.getCameraCharacteristics(id).get(
+                        android.hardware.camera2.CameraCharacteristics
+                                .FLASH_INFO_AVAILABLE);
+                if (flash != null && flash) {
+                    cm.setTorchMode(id, on);
+                    return null;
+                }
+            }
+            return "No flashlight on this phone.";
+        } catch (Exception e) {
+            return "Flashlight failed: " + e.getMessage();
+        }
+    }
+
+    private void changeVolume(String what) {
+        android.media.AudioManager am = (android.media.AudioManager)
+                getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        int stream = android.media.AudioManager.STREAM_MUSIC;
+        if (what.equals("up")) {
+            am.adjustStreamVolume(stream,
+                    android.media.AudioManager.ADJUST_RAISE,
+                    android.media.AudioManager.FLAG_SHOW_UI);
+        } else if (what.equals("down")) {
+            am.adjustStreamVolume(stream,
+                    android.media.AudioManager.ADJUST_LOWER,
+                    android.media.AudioManager.FLAG_SHOW_UI);
+        } else if (what.equals("mute")) {
+            am.adjustStreamVolume(stream,
+                    android.media.AudioManager.ADJUST_MUTE, 0);
+        } else {
+            am.adjustStreamVolume(stream,
+                    android.media.AudioManager.ADJUST_UNMUTE, 0);
+        }
+    }
+
+    private String playMusic(String what) {
+        Intent play = new Intent(
+                android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+        play.putExtra(android.app.SearchManager.QUERY, what);
+        play.putExtra("query", what);
+        play.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(play);
+            return "music app";
+        } catch (Exception ignored) {
+        }
+        String q = android.net.Uri.encode(what);
+        Intent yt = new Intent(Intent.ACTION_VIEW,
+                android.net.Uri.parse("https://www.youtube.com/results?search_query=" + q));
+        yt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(yt);
+            return "YouTube search";
+        } catch (Exception ignored) {
+        }
+        Intent web = new Intent(Intent.ACTION_VIEW,
+                android.net.Uri.parse("https://www.google.com/search?q=" + q + "+song"));
+        web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(web);
+            return "web search";
+        } catch (Exception e) {
+            return "no app could play it: " + e.getMessage();
+        }
+    }
+
+    private String openAppLocal(String name) {
+        AppMatcher.App match = AppMatcher.match(name, InstalledApps.list(this));
+        if (match == null) return "No app called " + name;
+        return InstalledApps.launch(this, match);
+    }
+
+    private void runCommand(String task, String shown) {
+        runCommand(task, shown, false);
+    }
+
+    private void runCommand(String task, String shown, boolean riskyConfirmed) {
+        String key = Store.apiKey(this);
+        if (!KeyGate.geminiAllowed(this, key)) {
+            // Screen tasks need Gemini; local commands already ran.
+            // Show it once and keep listening — never pause dead.
+            if (key.isEmpty()) {
+                LogBook.addOnce("no-key",
+                        "No Gemini API key saved yet, so screen tasks cannot run. "
+                                + "On-device commands still work.");
+                setMode(Mode.WORKING, "Add your Gemini key in Androfall");
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!userPaused && mode == Mode.WORKING) {
+                            liveTranscript = "";
+                            startListening();
+                        }
+                    }
+                }, 1800);
+            } else {
+                announceKeyInvalidOnce();
+            }
+            return;
+        }
+        capture.stop(); // mic closed while acting
+        lastTask = task;
+        setMode(Mode.WORKING, "“" + shown + "”");
+        final int gen = commandGen;
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (gen == commandGen && mode == Mode.WORKING
+                        && AgentEngine.isRunning() && !userPaused) {
+                    setLabel("Still working… tap cursor to stop", true);
+                }
+            }
+        }, 12000);
+        AgentEngine.start(brain(), key, Store.model(this), task, riskyConfirmed);
+    }
+
+    // -------------------------------------------------------------------- TTS
+
+    private void initTts() {
+        tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+            @Override
+            public void onInit(int status) {
+                ttsReady = status == TextToSpeech.SUCCESS;
+                if (ttsReady && tts != null) {
+                    tts.setLanguage(Locale.getDefault());
+                    tts.setSpeechRate(1.05f);
+                    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                        @Override
+                        public void onStart(String id) {
+                        }
+
+                        @Override
+                        public void onDone(String id) {
+                            afterSpeech();
+                        }
+
+                        @Override
+                        public void onError(String id) {
+                            afterSpeech();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void speak(String text, boolean thenListen) {
+        capture.stop(); // never listen to our own voice
+        listenAfterSpeech = thenListen;
+        final int gen = ++speechGen;
+        if (ttsReady && tts != null) {
+            int r = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "freefall");
+            if (r == TextToSpeech.SUCCESS) {
+                // Safety net if the utterance callback never fires.
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (gen == speechGen && mode == Mode.SPEAKING) afterSpeech();
+                    }
+                }, 2500 + text.length() * 90L);
+                return;
+            }
+        }
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (gen == speechGen) afterSpeech();
+            }
+        }, 500);
+    }
+
+    private void afterSpeech() {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (mode != Mode.SPEAKING) return; // already handled / paused
+                speechGen++;
+                if (listenAfterSpeech) {
+                    listenAfterSpeech = false;
+                    startListening();
+                } else {
+                    startListening(); // back to always-listening
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------- engine in
+
+    @Override
+    public void onState(AgentEngine.State state, String detail) {
+        if (state == AgentEngine.State.THINKING || state == AgentEngine.State.ACTING) {
+            setMode(Mode.WORKING, detail);
+        } else if (state == AgentEngine.State.IDLE && mode == Mode.WORKING
+                && !userPaused) {
+            // Engine ended without a spoken finish: never leave the cursor
+            // stuck on a working label.
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (mode == Mode.WORKING && !userPaused
+                            && !AgentEngine.isRunning()) {
+                        startListening();
+                    }
+                }
+            }, 400);
+        }
+    }
+
+    @Override
+    public void onMoveCursor(int x, int y, String label) {
+        flyTo(x, y, label);
+    }
+
+    @Override
+    public void onLog(String line) {
+        // LogBook already has it (AgentEngine.log writes there).
+    }
+
+    @Override
+    public void onFinished(String spoken, boolean question) {
+        if (question && isSocialQuestion(spoken)) {
+            // Never interrogate the user about coughs or small talk.
+            LogBook.add("Dropped a needless question: " + spoken);
+            startListening();
+            return;
+        }
+        if (question) {
+            pendingQuestion = spoken;
+        }
+        setMode(Mode.SPEAKING, spoken);
+        speak(spoken, true); // then straight back to listening
+    }
+
+    private static boolean isSocialQuestion(String q) {
+        if (q == null) return true;
+        String t = q.toLowerCase();
+        return t.contains("feeling") || t.contains("are you okay")
+                || t.contains("are you ok") || t.contains("what would you like")
+                || t.contains("what should i do") || t.contains("how can i help")
+                || t.contains("anything else");
+    }
+
+    // ------------------------------------------------------------ notification
+
+    private void startForegroundNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(
+                    "freefall", "Androfall", NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("Shows while the Androfall cursor is on screen.");
+            nm.createNotificationChannel(ch);
+        }
+        PendingIntent talk = PendingIntent.getService(this, 1,
+                new Intent(this, OverlayService.class).setAction(ACTION_TALK),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = PendingIntent.getService(this, 2,
+                new Intent(this, OverlayService.class).setAction(ACTION_STOP),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this, 3,
+                new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, "freefall")
+                : new Notification.Builder(this);
+        b.setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("Androfall is listening")
+                .setContentText("Speak a command. Tap the cursor to pause.")
+                .setContentIntent(open)
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "Pause/Resume", talk).build())
+                .addAction(new Notification.Action.Builder(null, "Stop", stop).build());
+        Notification n = b.build();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(42, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(42, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        } else {
+            startForeground(42, n);
+        }
+    }
+
+    /** Stop from the QS tile / hardware kill switch. No-op if not running. */
+    public static void stopFromTile(Context c) {
+        if (!running) return;
+        start(c, ACTION_STOP);
+    }
+
+    public static void start(Context c, String action) {
+        Intent i = new Intent(c, OverlayService.class).setAction(action);
+        if (Build.VERSION.SDK_INT >= 26) {
+            c.startForegroundService(i);
+        } else {
+            c.startService(i);
+        }
+    }
+}

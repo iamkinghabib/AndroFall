@@ -23,8 +23,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT="$ANDROID_HOME/build-tools/35.0.0"
 AJ="$ANDROID_HOME/platforms/android-35/android.jar"
 OUT=build
-VERSION_CODE=10
-VERSION_NAME=0.0.10
+VERSION_CODE=11
+VERSION_NAME=0.0.11
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen" libs
 
 fetch() { # url file sha256
@@ -71,7 +71,7 @@ fi
   --java "$OUT/gen"
 javac -encoding UTF-8 -source 8 -target 8 \
   -cp "$AJ:libs/vosk-classes.jar:libs/jna-classes.jar" -d "$OUT/classes" \
-  src/com/king/androfall/*.java $(find "$OUT/gen" -name '*.java')
+  src/com/iamkinghabib/androfall/*.java $(find "$OUT/gen" -name '*.java')
 "$BT/d8" --min-api 30 --lib "$AJ" --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class') libs/vosk-classes.jar libs/jna-classes.jar
 (cd "$OUT/dex" && zip -q ../unsigned.apk classes*.dex)

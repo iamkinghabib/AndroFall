@@ -1,13 +1,13 @@
-import com.king.androfall.AppMatcher;
-import com.king.androfall.CommandFilter;
+import com.iamkinghabib.androfall.AppMatcher;
+import com.iamkinghabib.androfall.CommandFilter;
 
 import java.util.Arrays;
 import java.util.List;
 
 /**
  * JVM grammar/matcher checks with Master's exact log phrases.
- * Run: javac -encoding UTF-8 -cp src -d /tmp/fftest src/com/king/androfall/CommandFilter.java
- *      src/com/king/androfall/AppMatcher.java tests/GrammarCheck.java
+ * Run: javac -encoding UTF-8 -cp src -d /tmp/fftest src/com/iamkinghabib/androfall/CommandFilter.java
+ *      src/com/iamkinghabib/androfall/AppMatcher.java tests/GrammarCheck.java
  *      && java -cp /tmp/fftest GrammarCheck
  */
 public class GrammarCheck {

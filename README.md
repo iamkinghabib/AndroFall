@@ -7,7 +7,7 @@ direction, built for his phone first, then opened up for everyone.
 **Talk, it clicks.**
 
 > **Androfall** = Android + Freefall, named by Habibur Rahman. The package is
-> now `com.king.androfall`, so 0.0.10 installs as a **fresh app beside
+> now `com.iamkinghabib.androfall`, so 0.0.10 installs as a **fresh app beside
 > the old Freefall**: paste your Gemini key again, turn the permissions
 > on again, then uninstall the old Freefall.
 
@@ -141,7 +141,7 @@ call, or done.
 
 ## Setup
 
-1. **Install** `Androfall-0.0.10.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
+1. **Install** `Androfall-0.0.11.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
    carries over.
 2. **Gemini API key** (free): go to
    [Google AI Studio](https://aistudio.google.com), sign in, tap
@@ -201,7 +201,7 @@ when the accessibility element list is enough, request bodies are gzipped
 where the API accepts it, and timeouts adapt when the link is slow.
 
 The brain sits behind a clean provider interface
-([`BrainProvider.java`](src/com/king/androfall/BrainProvider.java)) so a later
+([`BrainProvider.java`](src/com/iamkinghabib/androfall/BrainProvider.java)) so a later
 version can add other providers — OpenAI, Claude, local models — the way
 desktop Freefall does, without touching the agent loop, overlay, or voice
 code. Adding one means implementing that interface and registering it where
@@ -230,7 +230,7 @@ Plain Java, zero dependencies, no Gradle. You need JDK 17 and the Android SDK
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_HOME=/path/to/android-sdk
 ./build.sh
-# -> build/Androfall-0.0.10.apk
+# -> build/Androfall-0.0.11.apk
 ```
 
 If `release.keystore` exists next to `build.sh` it signs with that (keep it
@@ -269,12 +269,31 @@ install over it.
   a while — Androfall keeps retrying other models and returns to listening
   by itself instead of getting stuck.
 
+## What's new in 0.0.11
+
+- **Crash guard:** 0.0.10 crashed on launch on the creator's Redmi and
+  left no log. 0.0.11 catches launch/UI failures, shows the error on
+  screen instead of dying, isolates each page so one broken page
+  cannot stop the app opening, and saves any crash to a file shown in
+  Activity on next open.
+- **New logo, exact image:** Habibur Rahman's blue/violet comet-arrow
+  logo is now the launcher icon (adaptive + legacy mipmaps generated
+  from the exact image), the in-app logo, and the Home circle.
+- **Whole-app palette matches the logo:** deep navy background with
+  purple, blue, and light-blue shades across pages, buttons, bottom
+  nav, cursor, listening rings, and notification icon. No cyan-ring
+  or orange leftovers.
+- **Package renamed** to `com.iamkinghabib.androfall` (was
+  `com.king.androfall`). Same signing key, but Android treats it as a
+  **fresh install**: paste the Gemini key again and allow permissions
+  again, then uninstall the old app.
+
 ## What's new in 0.0.10
 
 - **Renamed Androfall** (Android + Freefall), named by Habibur Rahman, its
   creator — credited on top in About and here, with everyone we
   learned from credited with links below. New package
-  `com.king.androfall`: fresh install beside old Freefall — paste the
+  `com.iamkinghabib.androfall`: fresh install beside old Freefall — paste the
   key and allow permissions again, then uninstall the old app.
 - **Androfall's own identity:** Habibur's chosen logo — cyan sound
   rings spiralling into a centre dot on deep navy, instead of the
