@@ -174,22 +174,46 @@ public final class Ui {
         return logoBitmap;
     }
 
-    /** Draw the exact logo image clipped to a rounded rect / circle. */
+    private static Bitmap logoRounded;
+    private static boolean logoRoundedTried;
+
+    /** Logo bitmap with rounded corners baked in once (no clipPath
+     *  in the draw pass — 0.0.12 launch-crash hardening). */
+    static Bitmap roundedLogo(Context c) {
+        if (!logoRoundedTried) {
+            logoRoundedTried = true;
+            try {
+                Bitmap b = logo(c);
+                if (b != null) {
+                    int size = Math.min(b.getWidth(), b.getHeight());
+                    Bitmap out = Bitmap.createBitmap(size, size,
+                            Bitmap.Config.ARGB_8888);
+                    Canvas cv = new Canvas(out);
+                    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    RectF rect = new RectF(0, 0, size, size);
+                    cv.drawRoundRect(rect, size * 0.24f, size * 0.24f, p);
+                    p.setXfermode(new android.graphics.PorterDuffXfermode(
+                            android.graphics.PorterDuff.Mode.SRC_IN));
+                    cv.drawBitmap(b, null, rect, p);
+                    logoRounded = out;
+                }
+            } catch (Throwable ignored) {
+                logoRounded = null;
+            }
+        }
+        return logoRounded;
+    }
+
+    /** Draw the exact logo image (rounded corners baked in). */
     static boolean drawLogo(Canvas canvas, Paint paint, Context c,
                             float left, float top, float size, float radius) {
-        Bitmap b = logo(c);
+        Bitmap b = roundedLogo(c);
         if (b == null) return false;
-        canvas.save();
-        Path clip = new Path();
-        clip.addRoundRect(new RectF(left, top, left + size, top + size),
-                radius, radius, Path.Direction.CW);
-        canvas.clipPath(clip);
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(null);
         paint.setAlpha(255);
         canvas.drawBitmap(b, null,
                 new RectF(left, top, left + size, top + size), paint);
-        canvas.restore();
         return true;
     }
 
@@ -204,6 +228,7 @@ public final class Ui {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            try {
             float w = getWidth(), h = getHeight();
             float size = Math.min(w, h);
             if (!drawLogo(canvas, paint, getContext(),
@@ -212,6 +237,7 @@ public final class Ui {
                 drawMark(canvas, paint, (w - 28 * k) / 2,
                         (h - 28 * k) / 2, k, onGradient);
             }
+                    } catch (Throwable ignored) { }
         }
     }
 
@@ -249,6 +275,7 @@ public final class Ui {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            try {
             float w = getWidth();
             float h = getHeight();
             float cx = w / 2f;
@@ -285,6 +312,7 @@ public final class Ui {
                         cy + (pts[1][1] + (pts[2][1] - pts[1][1]) * seg2) * r);
             }
             canvas.drawPath(path, paint);
+                    } catch (Throwable ignored) { }
         }
     }
 
@@ -328,6 +356,7 @@ public final class Ui {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            try {
             float w = getWidth(), h = getHeight();
             float cx = w / 2f, cy = h / 2f;
             float r = Math.min(w, h) * 0.36f * (1f + 0.12f * selected);
@@ -386,6 +415,7 @@ public final class Ui {
                     break;
                 }
             }
+                    } catch (Throwable ignored) { }
         }
 
         private static int blend(int a, int b, float t) {
@@ -452,12 +482,13 @@ public final class Ui {
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            postInvalidateOnAnimation();
+            invalidate();
         }
 
 
         @Override
         protected void onDraw(Canvas canvas) {
+            try {
             float w = getWidth();
             float k = w / 44f;              // upstream pt -> px scale
             float ox = 8 * k, oy = 8 * k;   // body offset inside canvas
@@ -551,8 +582,8 @@ public final class Ui {
                 canvas.drawText(g, cx, cy - (fm.ascent + fm.descent) / 2, paint);
             }
             canvas.restore();
-            // Keep breath/rings alive while on screen.
-            postInvalidateOnAnimation();
+            postInvalidateDelayed(33);
+                    } catch (Throwable ignored) { }
         }
     }
 
@@ -580,11 +611,12 @@ public final class Ui {
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            postInvalidateOnAnimation();
+            invalidate();
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
+            try {
             float w = getWidth(), h = getHeight();
             float cx = w / 2f, cy = h / 2f;
             float r = Math.min(w, h) * 0.34f;
@@ -626,7 +658,8 @@ public final class Ui {
                 drawMark(canvas, paint, cx - 14 * k, cy - 14 * k, k, false);
             }
             canvas.restore();
-            postInvalidateOnAnimation();
+            if (listening) postInvalidateDelayed(33);
+            } catch (Throwable ignored) { }
         }
     }
 

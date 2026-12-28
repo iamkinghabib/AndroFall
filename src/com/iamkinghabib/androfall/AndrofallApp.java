@@ -14,22 +14,33 @@ import java.io.FileWriter;
  */
 public class AndrofallApp extends Application {
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
+    private static boolean handlerInstalled = false;
+
+    /** Installed from MainActivity.onCreate (0.0.12: no Application
+     *  class in the manifest, matching the working 0.0.9 shape). */
+    public static synchronized void installCrashHandler(final Context app) {
+        if (handlerInstalled) return;
+        handlerInstalled = true;
+        final Context ctx = app.getApplicationContext();
         final Thread.UncaughtExceptionHandler previous =
                 Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(
                 new Thread.UncaughtExceptionHandler() {
                     @Override
                     public void uncaughtException(Thread thread, Throwable t) {
-                        try { recordCrash(AndrofallApp.this, t); }
+                        try { recordCrash(ctx, t); }
                         catch (Throwable ignored) { }
                         if (previous != null) {
                             previous.uncaughtException(thread, t);
                         }
                     }
                 });
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        installCrashHandler(this);
     }
 
     public static void recordCrash(Context c, Throwable t) {

@@ -141,7 +141,7 @@ call, or done.
 
 ## Setup
 
-1. **Install** `Androfall-0.0.11.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
+1. **Install** `Androfall-0.0.12.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
    carries over.
 2. **Gemini API key** (free): go to
    [Google AI Studio](https://aistudio.google.com), sign in, tap
@@ -230,7 +230,7 @@ Plain Java, zero dependencies, no Gradle. You need JDK 17 and the Android SDK
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_HOME=/path/to/android-sdk
 ./build.sh
-# -> build/Androfall-0.0.11.apk
+# -> build/Androfall-0.0.12.apk
 ```
 
 If `release.keystore` exists next to `build.sh` it signs with that (keep it
@@ -268,6 +268,22 @@ install over it.
   label will tell you). On very slow mobile data a command can still take
   a while — Androfall keeps retrying other models and returns to listening
   by itself instead of getting stuck.
+
+## What's new in 0.0.12
+
+- **Launch-crash hardening:** 0.0.10 and 0.0.11 both died on launch
+  on the creator's Redmi (black screen, instantly gone) while 0.0.9
+  opened fine, and the 0.0.11 guards never showed — so the failure
+  sits outside the guarded UI build (window/insets setup or the
+  draw pass, both new in 0.0.10). 0.0.12 therefore: shows a minimal
+  navy first frame synchronously, defers and guards all other
+  launch work, guards every custom view's draw pass, removes
+  `clipPath` from drawing (logo corners are baked into the bitmap),
+  throttles redraws, drops the Application class (back to the
+  working 0.0.9 manifest shape), loads no native/Vosk/model code at
+  launch, and cleans stale classes out of the dex (old package
+  classes were being packaged in). Install over 0.0.11; key and
+  permissions survive.
 
 ## What's new in 0.0.11
 

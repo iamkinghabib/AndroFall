@@ -72,33 +72,45 @@ public class MainActivity extends Activity implements LogBook.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        Window w = getWindow();
-        w.setStatusBarColor(Ui.BG);
-        w.setNavigationBarColor(Ui.BG);
-        // Edge-to-edge (enforced at targetSdk 35): we take the insets
-        // ourselves in buildUi() so the header never sits under the
-        // status bar / camera cutout and the nav clears the gesture bar.
-        w.setDecorFitsSystemWindows(false);
-        WindowInsetsController bars = w.getInsetsController();
-        if (bars != null) {
-            // Deep-navy theme: light (white) status/nav icons.
-            bars.setSystemBarsAppearance(0,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        }
+        // 0.0.12: minimal first frame. 0.0.10/0.0.11 died on Master's
+        // Redmi (black screen, instantly gone) and the 0.0.11 guards
+        // around buildUi() never showed, so the failure is outside
+        // that try (window/insets setup, draw pass, class loading).
+        // Now: crash handler first, one plain navy screen set
+        // synchronously, everything else deferred to the next frame
+        // and guarded. No native/Vosk/model work at launch.
+        try { AndrofallApp.installCrashHandler(this); } catch (Throwable ignored) { }
         try {
-            buildUi();
-        } catch (Throwable t) {
-            // 0.0.10 died on launch on Master's Redmi with no log.
-            // Never again: show the error on screen instead of crashing.
-            AndrofallApp.recordCrash(this, t);
-            try { fallbackUi(t); } catch (Throwable ignored) { }
-        }
-        LogBook.addListener(this);
-        String lastCrash = AndrofallApp.lastCrash(this);
-        if (lastCrash != null) {
-            LogBook.add("Last crash (saved): " + lastCrash);
-        }
+            TextView first = new TextView(this);
+            first.setText("Androfall");
+            first.setTextColor(0xFFEEF2FF);
+            first.setTextSize(30);
+            first.setGravity(Gravity.CENTER);
+            first.setBackgroundColor(0xFF0A0F2E);
+            setContentView(first);
+        } catch (Throwable ignored) { }
+        final android.os.Handler h = new android.os.Handler(Looper.getMainLooper());
+        h.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    Window w = getWindow();
+                    try { w.setStatusBarColor(Ui.BG); } catch (Throwable ignored) { }
+                    try { w.setNavigationBarColor(Ui.BG); } catch (Throwable ignored) { }
+                    buildUi();
+                } catch (Throwable t) {
+                    AndrofallApp.recordCrash(MainActivity.this, t);
+                    try { fallbackUi(t); } catch (Throwable ignored) { }
+                }
+                try {
+                    LogBook.addListener(MainActivity.this);
+                    String lastCrash = AndrofallApp.lastCrash(MainActivity.this);
+                    if (lastCrash != null) {
+                        LogBook.add("Last crash (saved): " + lastCrash);
+                    }
+                    refresh();
+                } catch (Throwable ignored) { }
+            }
+        });
     }
 
     @Override
@@ -150,11 +162,13 @@ public class MainActivity extends Activity implements LogBook.Listener {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars()
-                                | WindowInsets.Type.displayCutout());
-                root.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return insets;
+                try {
+                    Insets bars = insets.getInsets(
+                            WindowInsets.Type.systemBars()
+                                    | WindowInsets.Type.displayCutout());
+                    root.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                } catch (Throwable ignored) { }
+                return WindowInsets.CONSUMED;
             }
         });
 
