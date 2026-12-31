@@ -57,6 +57,13 @@ public final class VoskStt {
             "back", "go back", "press back", "take me back",
             "recents", "recent apps", "show recents", "open recents",
             "show recent apps", "open recent apps",
+            // App drawer phrases, so the grammar hears "drawer" right
+            // instead of collapsing it to the Drive app name.
+            "app drawer", "the app drawer", "go to the app drawer",
+            "go to app drawer", "open the app drawer", "open app drawer",
+            "show the app drawer", "show app drawer", "take me to the app drawer",
+            "all apps", "show all apps", "open all apps",
+            "open drive", "open google drive",
             "scroll down", "scroll up", "scroll", "swipe up", "swipe down",
             "page down", "page up", "again", "a little more", "more",
             "keep scrolling", "continue",
@@ -88,6 +95,16 @@ public final class VoskStt {
 
     public VoskStt(Context context) {
         this.context = context.getApplicationContext();
+    }
+
+    private static VoskStt shared;
+
+    /** One model in memory, pre-warmed from MainActivity so it is
+     *  ready by the time Start is pressed (first-run unpack is slow;
+     *  speaking before ready used to lose the command entirely). */
+    public static synchronized VoskStt get(Context c) {
+        if (shared == null) shared = new VoskStt(c);
+        return shared;
     }
 
     public boolean isReady() {

@@ -42,13 +42,34 @@ public class GrammarCheck {
                 new AppMatcher.App("Settings", "com.android.settings", "Main"),
                 new AppMatcher.App("Camera", "com.android.camera", "Main"),
                 new AppMatcher.App("Files", "com.android.documentsui", "Main"),
-                new AppMatcher.App("Gmail", "com.google.android.gm", "Main"));
+                new AppMatcher.App("Gmail", "com.google.android.gm", "Main"),
+                new AppMatcher.App("Drive", "com.google.android.apps.docs", "Main"));
 
         // Master's log phrases: real commands act, noise is ignored.
         kind("open facebook", CommandFilter.Kind.OPEN_APP);
         kind("open face book", CommandFilter.Kind.OPEN_APP);
         kind("go to the home screen", CommandFilter.Kind.HOME);
-        kind("go to the app drawer", CommandFilter.Kind.GEMINI);
+        // Drawer vs Drive (Master's 0.0.13 mishear): drawer is an
+        // instant local command, Drive only on a clear "open Drive".
+        kind("go to the app drawer", CommandFilter.Kind.APP_DRAWER);
+        kind("open app drawer", CommandFilter.Kind.APP_DRAWER);
+        kind("open the app drawer", CommandFilter.Kind.APP_DRAWER);
+        kind("app drawer", CommandFilter.Kind.APP_DRAWER);
+        kind("show all apps", CommandFilter.Kind.APP_DRAWER);
+        kind("go to the app drive", CommandFilter.Kind.APP_DRAWER);
+        kind("go to the app droor", CommandFilter.Kind.APP_DRAWER);
+        kind("go to the drive", CommandFilter.Kind.APP_DRAWER);
+        kind("open drive", CommandFilter.Kind.OPEN_APP);
+        kind("open google drive", CommandFilter.Kind.OPEN_APP);
+        check("open drive arg", CommandFilter.classify("open drive")
+                .argument.equals("drive"));
+        check("drawer never matches Drive",
+                AppMatcher.match("drawer", apps) == null);
+        check("app drawer never matches Drive",
+                AppMatcher.match("app drawer", apps) == null);
+        check("drive exact", matchLabel("drive", apps).equals("Drive"));
+        check("google drive alias",
+                matchLabel("google drive", apps).equals("Drive"));
         kind("open clash of clans", CommandFilter.Kind.OPEN_APP);
         kind("listening", CommandFilter.Kind.IGNORE);
         kind("cough", CommandFilter.Kind.IGNORE);

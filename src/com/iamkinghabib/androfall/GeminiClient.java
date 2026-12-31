@@ -238,6 +238,8 @@ public class GeminiClient implements BrainProvider {
                     + "If the audio is game/TV/music/background noise, "
                     + "speech in another language, or no clear close "
                     + "English speech, reply with nothing at all. "
+                    + "\"App drawer\" is a common command and is not the "
+                    + "Drive app; \"open Drive\" is the Drive app. "
                     + "Transcript only, no quotes.";
             if (hint != null && !hint.trim().isEmpty()) {
                 prompt += " Context hints (the on-device recognizer may have "

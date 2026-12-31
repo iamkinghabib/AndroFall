@@ -141,7 +141,7 @@ call, or done.
 
 ## Setup
 
-1. **Install** `Androfall-0.0.12.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
+1. **Install** `Androfall-0.0.14.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
    carries over.
 2. **Gemini API key** (free): go to
    [Google AI Studio](https://aistudio.google.com), sign in, tap
@@ -268,6 +268,49 @@ install over it.
   label will tell you). On very slow mobile data a command can still take
   a while — Androfall keeps retrying other models and returns to listening
   by itself instead of getting stuck.
+
+## What's new in 0.0.14 (fixed build)
+
+- **Smaller launcher icon:** the drop now sits smaller inside the icon
+  with clear light-blue margin on every route (adaptive, legacy,
+  round; resources renamed so the launcher re-reads them). Before,
+  the adaptive foreground filled most of the 108dp canvas, so the
+  launcher's centre crop made the drop huge and clipped at the edges.
+- **Fresh setup includes the Gemini key:** first launch lands on
+  Setup, whose first step is the Gemini API key (paste, test, pick a
+  model), then permissions. Start with anything missing routes to
+  the exact step; after the key tests OK it continues to Setup.
+  Starting without a key (local commands + listening) is an explicit
+  button in Setup.
+- **Listening probes + recovery:** Activity now logs each step
+  (mic permission, overlay, accessibility, key saved/missing,
+  on-device speech ready/loading, foreground-service type, mic route,
+  first-3-seconds peak level vs speech bar). If Android/HyperOS
+  mutes a mic route (digital silence), Androfall retries plainer mic
+  routes by itself; the speech bar is lower; on-device speech is
+  pre-warmed during setup and a command spoken while it loads is
+  buffered and processed when ready instead of dropped.
+
+## What's new in 0.0.14
+
+- **App drawer fixed:** "go to the app drawer" is now an instant
+  on-phone command (Home + swipe-up drawer gesture), with the phrase
+  in the on-device speech grammar. Before, there was no drawer
+  command at all, so a mishear could land on the Drive app. Drawer
+  mishears ("app drive", "app droor", "go to the drive") open the
+  drawer; Drive opens only on a clear "open Drive" / "open Google
+  Drive".
+- **Paired ears, honestly:** Muse's own speech recognition cannot be
+  embedded in this app (there is no Muse speech API to plug in), so
+  the accuracy brain is Gemini speech-to-text: on-device Vosk shows
+  your live words beside the pointer instantly, and Gemini
+  speech-to-text verifies/corrects every non-trivial command in
+  parallel — with command-phrase and installed-app-name hints —
+  inside a ~1.5 s budget before acting. Exact instant commands
+  (home, back, app drawer, exact app names) still act immediately;
+  fuzzy/misheard app names now wait for that verification instead of
+  opening on a guess. Both transcripts are logged in Activity. With
+  no key or offline, on-device recognition alone still works.
 
 ## What's new in 0.0.13
 

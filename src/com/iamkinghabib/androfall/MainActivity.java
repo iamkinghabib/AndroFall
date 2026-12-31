@@ -55,6 +55,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private Ui.CheckView checkBattery, checkAutostart;
     private TextView btnAccess, btnOverlay, btnMic, btnNotif;
     private TextView btnBattery, btnAutostart, btnTestKey;
+    private Ui.CheckView checkSetupKey;
+    private TextView btnSetupKey, setupKeySub, btnStartNoKey;
     private boolean testingKey = false;
     private String keyStatusOverride = null;
     private int keyStatusColorOverride = 0;
@@ -101,6 +103,11 @@ public class MainActivity extends Activity implements LogBook.Listener {
                     AndrofallApp.recordCrash(MainActivity.this, t);
                     try { fallbackUi(t); } catch (Throwable ignored) { }
                 }
+                try {
+                    // Pre-warm on-device speech while he does setup.
+                    VoskStt.get(MainActivity.this)
+                            .initAsync(VoskStt.appPhrases(MainActivity.this));
+                } catch (Throwable ignored) { }
                 try {
                     LogBook.addListener(MainActivity.this);
                     String lastCrash = AndrofallApp.lastCrash(MainActivity.this);
@@ -190,11 +197,15 @@ public class MainActivity extends Activity implements LogBook.Listener {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT));
         }
-        pages[PAGE_HOME].setVisibility(View.VISIBLE);
+        // Fresh setup: land on Setup (key + permissions in order),
+        // not Home, so nothing is skipped.
+        int first = firstMissing() != null ? PAGE_SETUP : PAGE_HOME;
+        currentPage = first;
+        pages[first].setVisibility(View.VISIBLE);
 
         root.addView(bottomNav());
         setContentView(root);
-        animateEntrance(pages[PAGE_HOME]);
+        animateEntrance(pages[first]);
     }
 
     private ScrollView pageScroll(LinearLayout content) {
@@ -356,8 +367,52 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private View setupPage() {
         LinearLayout page = Ui.col(this);
         addFull(page, pageHeader("Setup", ""));
-        addFull(page, permissionsCard());
+        addFull(page, setupKeyCard());
+        LinearLayout permWrap = Ui.col(this);
+        Ui.margins(permWrap, 0, Ui.dp(this, 14), 0, 0);
+        addFull(permWrap, permissionsCard());
+        addFull(page, permWrap);
+        btnStartNoKey = Ui.text(this, "Start without Gemini key (local commands)",
+                15, Ui.ACCENT, Ui.fontMedium());
+        btnStartNoKey.setGravity(Gravity.CENTER);
+        btnStartNoKey.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
+        btnStartNoKey.setBackground(Ui.ripple(
+                Ui.rounded(Ui.CARD, Ui.STROKE, 16, this), 0x22FFFFFF));
+        Ui.pressable(btnStartNoKey);
+        Ui.margins(btnStartNoKey, 0, Ui.dp(this, 14), 0, 0);
+        btnStartNoKey.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startWithoutKey(); }
+        });
+        addFull(page, btnStartNoKey);
         return pageScroll(page);
+    }
+
+    /** Gemini key is step one of fresh setup, not a hidden extra. */
+    private LinearLayout setupKeyCard() {
+        LinearLayout c = card();
+        c.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), Ui.dp(this, 8));
+        checkSetupKey = new Ui.CheckView(this);
+        btnSetupKey = actionButton("Add key");
+        LinearLayout row = Ui.row(this);
+        row.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
+        row.addView(checkSetupKey, Ui.lp(Ui.dp(this, 24), Ui.dp(this, 24)));
+        LinearLayout texts = Ui.col(this);
+        addFull(texts, Ui.text(this, "Gemini API key", 16, Ui.TEXT, Ui.fontMedium()));
+        setupKeySub = Ui.text(this, "Paste your free key, test it, pick a model.",
+                13, Ui.TEXT_2, Ui.font(false));
+        setupKeySub.setLineSpacing(Ui.dp(this, 3), 1f);
+        Ui.margins(setupKeySub, 0, Ui.dp(this, 3), Ui.dp(this, 10), 0);
+        addFull(texts, setupKeySub);
+        LinearLayout.LayoutParams textsLp = Ui.lp(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        textsLp.setMargins(Ui.dp(this, 12), 0, 0, 0);
+        row.addView(texts, textsLp);
+        btnSetupKey.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showPage(PAGE_MODEL); }
+        });
+        row.addView(btnSetupKey);
+        addFull(c, row);
+        return c;
     }
 
     private View modelPage() {
@@ -1083,12 +1138,19 @@ public class MainActivity extends Activity implements LogBook.Listener {
         return Store.manualTick(this, "autostart");
     }
 
-    private String firstMissing() {
-        // A missing/bad key no longer blocks starting: on-device local
-        // commands work without Gemini. Only permissions block.
+    private String firstMissingPermission() {
         if (!accessibilityOn()) return "Turn on Accessibility for Androfall.";
-        if (!Settings.canDrawOverlays(this)) return "Allow “Display over other apps”.";
+        if (!Settings.canDrawOverlays(this)) return "Allow Display over other apps.";
         if (!micOn()) return "Allow the microphone.";
+        return null;
+    }
+
+    private String firstMissing() {
+        String perm = firstMissingPermission();
+        if (perm != null) return perm;
+        String key = Store.apiKey(this);
+        if (key.isEmpty()) return "Add your Gemini API key in Setup.";
+        if (KeyGate.isInvalid(this, key)) return KeyGate.INVALID_MESSAGE + ".";
         return null;
     }
 
@@ -1213,6 +1275,23 @@ public class MainActivity extends Activity implements LogBook.Listener {
                     : ready ? "Tap to start"
                     : "Setup first");
         }
+        if (checkSetupKey != null) {
+            boolean keyOk = hasKey && keyState != KeyGate.INVALID
+                    && shapeWarning == null;
+            checkSetupKey.setDone(keyOk);
+            btnSetupKey.setText(hasKey ? "Change" : "Add key");
+            setupKeySub.setText(!hasKey
+                    ? "Paste your free key, test it, pick a model."
+                    : keyState == KeyGate.INVALID
+                    ? "Key not valid - paste a correct key."
+                    : keyState == KeyGate.VALID
+                    ? "Key works"
+                    : "Key saved - tap Change to test it.");
+        }
+        if (btnStartNoKey != null) {
+            btnStartNoKey.setVisibility(firstMissingPermission() == null
+                    && firstMissing() != null ? View.VISIBLE : View.GONE);
+        }
         renderLog();
     }
 
@@ -1277,7 +1356,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
             // so no pointer and no listening at all.
             LogBook.add("Start pressed — setup incomplete: " + missing
                     + " Opened Setup.");
-            showPage(0);
+            // Key step goes straight to key entry; permissions to Setup.
+            showPage(firstMissingPermission() == null ? PAGE_MODEL : PAGE_SETUP);
             toast(missing);
             return;
         }
@@ -1290,6 +1370,15 @@ public class MainActivity extends Activity implements LogBook.Listener {
                 refresh();
             }
         }, 600);
+    }
+
+    /** Local commands + listening without a Gemini key, by choice. */
+    private void startWithoutKey() {
+        String perm = firstMissingPermission();
+        if (perm != null) { showPage(PAGE_SETUP); toast(perm); return; }
+        LogBook.add("Start pressed without Gemini key - local commands + listening.");
+        OverlayService.start(this, OverlayService.ACTION_START);
+        moveTaskToBack(true);
     }
 
     private void toast(String s) {
@@ -1366,6 +1455,10 @@ public class MainActivity extends Activity implements LogBook.Listener {
                             keyStatusOverride = "Key works \u2713 Gemini accepted it";
                             keyStatusColorOverride = Ui.GREEN;
                             LogBook.add("Gemini key tested: works \u2713");
+                            if (firstMissingPermission() != null) {
+                                showPage(PAGE_SETUP);
+                                toast("Key works. Now finish Setup.");
+                            }
                         } else if (res.keyInvalid) {
                             keyStatusOverride = KeyGate.INVALID_MESSAGE + ". "
                                     + "Local commands still work.";
@@ -1459,7 +1552,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
     }
 
     private void showTypeDialog() {
-        String missing = firstMissing();
+        String missing = firstMissingPermission();
         if (missing != null) {
             toast(missing);
             return;

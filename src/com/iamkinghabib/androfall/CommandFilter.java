@@ -17,7 +17,7 @@ public final class CommandFilter {
 
     public enum Kind {
         IGNORE,       // not a command — stay silent, keep listening
-        HOME, BACK, RECENTS, SCROLL_UP, SCROLL_DOWN,
+        HOME, BACK, RECENTS, APP_DRAWER, SCROLL_UP, SCROLL_DOWN,
         OPEN_APP,     // argument = app name
         PLAY_MUSIC,   // argument = artist/song to play
         OPEN_SEARCH,  // argument = target\tquery (youtube/google/web, instant)
@@ -126,6 +126,13 @@ public final class CommandFilter {
         if (t.equals("back") || t.equals("go back") || t.equals("press back")
                 || t.equals("take me back")) {
             return v(Kind.BACK);
+        }
+        // App drawer is its own instant command — never the Drive app.
+        // "drawer" is misheard as drive/draw/droor with Master's accent,
+        // so drawer-context variants win; Drive only opens on a clear
+        // "open Drive / open Google Drive" (handled as OPEN_APP below).
+        if (isAppDrawer(t)) {
+            return v(Kind.APP_DRAWER);
         }
         if (t.equals("recents") || t.equals("recent apps") || t.equals("show recents")
                 || t.equals("open recents") || t.equals("show recent apps")
@@ -259,6 +266,49 @@ public final class CommandFilter {
         // "telegram open", "lights off" style trailing commands are rare;
         // anything else is treated as background talk, not a command.
         return v(Kind.IGNORE);
+    }
+
+    /** Drawer words as the recognizer produces them for "drawer". */
+    private static boolean isDrawerWord(String w) {
+        return w.equals("drawer") || w.equals("drawers") || w.equals("droor")
+                || w.equals("drawr") || w.equals("drower") || w.equals("draver")
+                || w.equals("draw") || w.equals("druer");
+    }
+
+    /**
+     * True for "go to the app drawer" and its mishears. Rules:
+     *  - any drawer word with a go/open/show/take verb (or bare
+     *    "app drawer") is the drawer;
+     *  - "app drive" / "the app drive" is a drawer mishear, not Drive;
+     *  - "go to (the) drive" is a drawer mishear — Drive the app is
+     *    opened with "open Drive", never "go to the drive";
+     *  - "all apps" phrases mean the drawer.
+     * "open drive" and "open google drive" deliberately do NOT match.
+     */
+    static boolean isAppDrawer(String t) {
+        String[] w = t.split(" ");
+        if (t.equals("app drawer") || t.equals("the app drawer")
+                || t.equals("all apps") || t.equals("show all apps")
+                || t.equals("open all apps") || t.equals("show me all apps")
+                || t.equals("apps list") || t.equals("show apps")
+                || t.equals("open apps")) {
+            return true;
+        }
+        boolean verb = w[0].equals("go") || w[0].equals("open")
+                || w[0].equals("show") || w[0].equals("take")
+                || w[0].equals("bring") || w[0].equals("launch");
+        if (!verb || w.length > 6) return false;
+        for (int i = 1; i < w.length; i++) {
+            if (isDrawerWord(w[i])) return true;
+            // "app drive" = drawer misheard; bare "drive" after
+            // go/show/take is too, but "open drive" is the Drive app.
+            if (w[i].equals("drive")
+                    && (w[i - 1].equals("app") || !w[0].equals("open")
+                    && !w[0].equals("launch"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

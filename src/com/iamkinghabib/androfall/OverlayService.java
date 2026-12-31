@@ -116,9 +116,9 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     private final Runnable micWatchdog = new Runnable() {
         @Override
         public void run() {
-            if (userPaused || mode != Mode.LISTENING) return;
-            if (!capture.isRunning()) {
-                LogBook.add("Mic had stopped — restarted it by itself.");
+            if (userPaused) return;
+            if (mode == Mode.LISTENING && !capture.isRunning()) {
+                LogBook.add("Mic had stopped - restarted it by itself.");
                 capture.start();
             }
             ui.postDelayed(this, 3000);
@@ -178,7 +178,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         running = true;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         capture = new AudioCapture(this, captureListener);
-        vosk = new VoskStt(this);
+        vosk = VoskStt.get(this);
         vosk.initAsync(VoskStt.appPhrases(this)); // on-device ears + app grammar
         GeminiClient.setModelChain(Store.cachedModels(this));
         GeminiClient.setSwitchListener(new GeminiClient.SwitchListener() {
@@ -237,6 +237,9 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                         + "is off. Turn it on in Setup.");
             }
             userPaused = false;
+            if (!foregroundOk) {
+                try { startForegroundNotification(); } catch (Throwable ignored) { }
+            }
             startListening();
         } else if (ACTION_TALK.equals(action)) {
             onCursorTap();
@@ -641,11 +644,17 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             return;
         }
         if (KeyGate.isValid(this, Store.apiKey(this))) keyInvalidAnnounced = false;
-        setMode(Mode.LISTENING, "Listening…");
-        LogBook.add("Listening — mic on"
-                + (vosk != null && vosk.isReady()
-                        ? ", on-device speech ready. Your words show beside the pointer."
-                        : ", on-device speech loading…"));
+        boolean voskReady = vosk != null && vosk.isReady();
+        setMode(Mode.LISTENING, voskReady ? "Listening…" : "Loading speech…");
+        LogBook.add("Listening probe: mic permission granted, overlay "
+                + (Settings.canDrawOverlays(this) ? "on" : "OFF")
+                + ", accessibility "
+                + (AgentService.instance != null ? "on" : "not connected")
+                + ", Gemini key "
+                + (Store.apiKey(this).isEmpty() ? "missing (local commands only)"
+                        : "saved")
+                + ", on-device speech "
+                + (voskReady ? "ready" : "loading") + ".");
         // Pre-warm DNS/TLS so Gemini verification is snappy; Live only
         // pre-warms when on-device ears are unavailable (see ensureLive).
         GeminiClient.prewarm(this, Store.apiKey(this));
@@ -804,7 +813,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                         });
                         return;
                     }
-                    if (!clear && vr.confidence >= 0.72) {
+                    if (!clear && vr.confidence >= 0.85
+                            && vr.text.trim().split(" ").length <= 2) {
                         if (live != null) live.abandonUtterance();
                         liveTranscript = "";
                         ui.post(new Runnable() {
@@ -857,6 +867,23 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                     });
                     return;
                 }
+            }
+            if ((vosk == null || !vosk.isReady())
+                    && !KeyGate.geminiAllowed(OverlayService.this,
+                            Store.apiKey(OverlayService.this))) {
+                // Spoke before on-device speech finished loading and no
+                // Gemini key to fall back on: keep the words, process
+                // them the moment Vosk is ready. Never drop silently.
+                final byte[] pcmCopy;
+                synchronized (utterancePcm) { pcmCopy = utterancePcm.toByteArray(); }
+                final int gen0 = commandGen;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        setMode(Mode.WORKING, "Loading speech…");
+                        processBufferedWhenVoskReady(pcmCopy, gen0, 0);
+                    }
+                });
+                return;
             }
             pendingWav = wav;
             pendingFallback = "";
@@ -911,6 +938,48 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             });
         }
     };
+
+    private void processBufferedWhenVoskReady(final byte[] pcm,
+            final int gen, final int tries) {
+        if (userPaused || gen != commandGen) return;
+        if (vosk != null && vosk.isReady()) {
+            vosk.begin();
+            for (int off = 0; off < pcm.length; off += 4096) {
+                int len = Math.min(4096, pcm.length - off);
+                byte[] chunk = new byte[len];
+                System.arraycopy(pcm, off, chunk, 0, len);
+                vosk.feed(chunk);
+            }
+            VoskStt.Result vr = vosk.finish();
+            LogBook.add("Heard on-device (buffered): \u201c" + vr.text + "\u201d");
+            if (!vr.text.isEmpty()
+                    && CommandFilter.classify(vr.text).kind
+                            != CommandFilter.Kind.IGNORE) {
+                onHeard(vr.text, false);
+            } else {
+                setLabel("Say it again - speech is ready now", true);
+                startListening();
+            }
+            return;
+        }
+        if (vosk != null && vosk.isFailed()) {
+            setLabel("On-device speech failed - add Gemini key in Setup", true);
+            LogBook.add("On-device speech failed and no Gemini key: "
+                    + "cannot transcribe. Add a key in Setup.");
+            startListening();
+            return;
+        }
+        if (tries > 40) {
+            setLabel("Speech still loading - say it again", true);
+            startListening();
+            return;
+        }
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                processBufferedWhenVoskReady(pcm, gen, tries + 1);
+            }
+        }, 700);
+    }
 
     private LiveTranscriber.Listener liveListener() {
         return new LiveTranscriber.Listener() {
@@ -1006,17 +1075,19 @@ public class OverlayService extends Service implements AgentEngine.Listener {
      */
     private boolean isInstantExact(CommandFilter.Verdict verdict) {
         switch (verdict.kind) {
-            case HOME: case BACK: case RECENTS:
+            case HOME: case BACK: case RECENTS: case APP_DRAWER:
             case SCROLL_UP: case SCROLL_DOWN:
             case FLASHLIGHT: case VOLUME:
             case STOP_LISTENING: case CLOSE: case REPEAT:
                 return true;
             case OPEN_APP:
-                // Grammar constrains "open <app>" to real installed
-                // names, so a confident fuzzy match is safe to launch
-                // instantly — never wait on Gemini to open an app.
-                return AppMatcher.match(verdict.argument,
-                        InstalledApps.list(this)) != null;
+                // Only an exact/alias app name launches instantly. A
+                // fuzzy (possibly misheard) name is non-trivial: Gemini
+                // speech-to-text verifies it first within the budget,
+                // so a mishear never opens the wrong app. No key or a
+                // slow network falls back to the on-device result.
+                return AppMatcher.isExact(verdict.argument,
+                        InstalledApps.list(this));
             default:
                 return false;
         }
@@ -1086,8 +1157,12 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             return;
         }
         final String model = Store.model(this);
-        final String hint = onDeviceText == null || onDeviceText.isEmpty() ? null
-                : "On-device recognizer heard: \"" + onDeviceText + "\". "
+        final String hint = "Common commands: \"go to the app drawer\" "
+                + "(the app drawer, NOT the Drive app), \"open app drawer\", "
+                + "\"go home\", \"go back\", \"scroll down\", \"open <app>\". "
+                + "\"open Drive\" / \"open Google Drive\" is the Drive app. "
+                + (onDeviceText == null || onDeviceText.isEmpty() ? ""
+                : "On-device recognizer heard: \"" + onDeviceText + "\". ")
                 + "Installed apps: " + InstalledApps.namesHint(this, 80) + ".";
         setMode(Mode.WORKING,
                 liveTranscript.isEmpty() ? "Listening…" : "“" + liveTranscript + "”");
@@ -1335,6 +1410,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             case HOME:
             case BACK:
             case RECENTS:
+            case APP_DRAWER:
             case SCROLL_UP:
             case SCROLL_DOWN:
             case OPEN_APP:
@@ -1381,6 +1457,29 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 label = "Recent apps";
                 logLine = "Opened recent apps (local, instant).";
                 break;
+            case APP_DRAWER: {
+                if (!needAccessibility(svc)) return;
+                // Home first, then the launcher's swipe-up drawer
+                // gesture (how 0.0.6 opened it). Pointer flies to the
+                // bottom edge where the gesture starts.
+                final AgentService drawerSvc = svc;
+                svc.global(android.accessibilityservice.AccessibilityService
+                        .GLOBAL_ACTION_HOME);
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                final int cx = dm.widthPixels / 2;
+                final int fromY = dm.heightPixels * 92 / 100;
+                final int toY = dm.heightPixels * 35 / 100;
+                flyTo(cx, fromY, "App drawer…");
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        drawerSvc.swipe(cx, fromY, cx, toY, 280);
+                    }
+                }, 450);
+                label = "App drawer";
+                logLine = "Opened app drawer (local, instant).";
+                break;
+            }
             case SCROLL_DOWN:
             case SCROLL_UP: {
                 if (!needAccessibility(svc)) return;
@@ -1791,6 +1890,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
 
     // ------------------------------------------------------------ notification
 
+    private boolean foregroundOk = false;
+
     private void startForegroundNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26) {
@@ -1808,7 +1909,6 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         PendingIntent open = PendingIntent.getActivity(this, 3,
                 new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, "freefall")
                 : new Notification.Builder(this);
@@ -1820,14 +1920,32 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 .addAction(new Notification.Action.Builder(null, "Pause/Resume", talk).build())
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build());
         Notification n = b.build();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(42, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(42, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-        } else {
-            startForeground(42, n);
+        // Mic-type foreground is what stops Android muting the mic in
+        // the background. Try each type, log exactly which worked.
+        int[] types = Build.VERSION.SDK_INT >= 34
+                ? new int[]{ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        | ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE}
+                : Build.VERSION.SDK_INT >= 29
+                ? new int[]{ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE}
+                : new int[]{0};
+        for (int type : types) {
+            try {
+                if (type == 0) startForeground(42, n);
+                else startForeground(42, n, type);
+                foregroundOk = true;
+                LogBook.add("Foreground service on (type " + type
+                        + ") - mic allowed in background.");
+                return;
+            } catch (Throwable t) {
+                LogBook.add("Foreground type " + type + " refused: "
+                        + t.getMessage());
+            }
         }
+        foregroundOk = false;
+        LogBook.add("Foreground service FAILED - Android may mute the mic. "
+                + "Open Androfall and press Start from the app.");
     }
 
     /** Stop from the QS tile / hardware kill switch. No-op if not running. */

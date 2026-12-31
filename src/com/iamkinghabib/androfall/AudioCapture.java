@@ -58,7 +58,7 @@ public final class AudioCapture {
     private static final long MAX_SEGMENT_MS = 20000;
     private static final long SILENCE_MS = 650;
     private static final long MIN_SPEECH_MS = 320;
-    private static final double SPEECH_RMS = 600;
+    private static final double SPEECH_RMS = 340;
 
     private final Listener listener;
     private final Context context;
@@ -74,6 +74,8 @@ public final class AudioCapture {
     private volatile long lastSegmentEndAt = 0;
     private volatile int lastOwner = -1;
     private AudioDeviceCallback deviceCallback;
+    /** Mic route attempt: 0 voice-recognition+pin+effects, then plainer routes if Android/HyperOS mutes it. */
+    private volatile int micAttempt = 0;
 
     public AudioCapture(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -150,6 +152,7 @@ public final class AudioCapture {
     }
 
     public synchronized void start() {
+        if (running && thread != null && !thread.isAlive()) running = false;
         if (running) {
             stopRequested = false;
             ensureHeadsetCapture();
@@ -294,7 +297,12 @@ public final class AudioCapture {
                 if (primary) fail("Microphone is not available on this phone.");
                 return;
             }
-            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            int[] sources = {MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION};
+            int audioSource = primary ? sources[micAttempt % sources.length]
+                    : MediaRecorder.AudioSource.VOICE_RECOGNITION;
+            rec = new AudioRecord(audioSource,
                     SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf, SAMPLE_RATE));
             if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
@@ -304,19 +312,26 @@ public final class AudioCapture {
             // Pin the route: phone capture stays on the built-in mic even
             // with TWS connected (no SCO, music untouched); headset
             // capture stays on the headset.
-            AudioDeviceInfo pin = primary ? builtinMic() : preferred;
+            // Only the first route pins the device + effects; plainer
+            // retry routes skip both, in case HyperOS mutes that combo.
+            AudioDeviceInfo pin = primary
+                    ? (micAttempt == 0 ? builtinMic() : null) : preferred;
             if (pin != null) {
                 try { rec.setPreferredDevice(pin); } catch (Exception ignored) { }
             }
-            enableEffects(rec);
+            if (!primary || micAttempt == 0) enableEffects(rec);
             rec.startRecording();
             if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                 if (primary) fail("Mic is busy — will retry by itself.");
                 return;
             }
             if (primary) {
-                listener.onMicSource("Listening: phone mic.");
+                listener.onMicSource("Mic probe: AudioRecord recording"
+                        + " (route " + (micAttempt + 1) + "), waiting for first frames.");
             }
+            long probeStart = System.currentTimeMillis();
+            double probePeak = 0;
+            boolean probeLogged = false;
 
             short[] buf = new short[1024];
             ByteArrayOutputStream segment = new ByteArrayOutputStream();
@@ -352,6 +367,23 @@ public final class AudioCapture {
                 for (int i = 0; i < n; i++) sum += (double) buf[i] * buf[i];
                 double rms = Math.sqrt(sum / n);
                 long now = System.currentTimeMillis();
+                if (primary && !probeLogged) {
+                    if (rms > probePeak) probePeak = rms;
+                    if (now - probeStart > 3000) {
+                        probeLogged = true;
+                        listener.onMicSource("Mic probe: first 3s peak level "
+                                + Math.round(probePeak) + " (speech bar "
+                                + Math.round(threshold(ambientRms, false)) + ").");
+                        if (probePeak < 25) {
+                            // Frames arrive but are digital silence:
+                            // Android/HyperOS is muting this mic route.
+                            micAttempt = (micAttempt + 1) % 3;
+                            fail("Mic is silent - Android is muting it. "
+                                    + "Retrying another mic route by itself.");
+                            return;
+                        }
+                    }
+                }
 
                 byte[] frame = new byte[n * 2];
                 for (int i = 0; i < n; i++) {

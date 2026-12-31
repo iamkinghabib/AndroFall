@@ -44,6 +44,7 @@ public final class AppMatcher {
         ALIASES.put("g mail", "gmail");
         ALIASES.put("google maps", "maps");
         ALIASES.put("google photos", "photos");
+        ALIASES.put("google drive", "drive");
         ALIASES.put("my files", "files");
         ALIASES.put("file manager", "files");
     }
@@ -146,6 +147,13 @@ public final class AppMatcher {
      */
     public static App match(String heard, List<App> apps) {
         if (apps == null || apps.isEmpty()) return null;
+        // The app drawer is a place, not an app: a drawer mishear must
+        // never fuzzy-match Drive (or anything else).
+        String hn = normalizeName(heard);
+        if (hn.equals("drawer") || hn.equals("app drawer")
+                || hn.equals("droor") || hn.equals("draw")) {
+            return null;
+        }
         App best = null;
         double bestScore = 0;
         double secondScore = 0;
