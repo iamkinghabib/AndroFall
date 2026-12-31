@@ -332,12 +332,24 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         cursor = new Ui.CursorView(this);
         root.addView(cursor, Ui.lp(Ui.dp(this, 44), Ui.dp(this, 44)));
 
-        // Upstream LabelPill/SpeechBubble: light material capsule, ink text.
-        label = Ui.text(this, "", 13, 0xFF15171C, Ui.fontMedium());
-        label.setBackground(Ui.rounded(0xF2FFFFFF, 0x1A15171C, 18, this));
-        label.setElevation(Ui.dp(this, 6));
-        label.setPadding(Ui.dp(this, 12), Ui.dp(this, 7),
-                Ui.dp(this, 12), Ui.dp(this, 7));
+        // Freefall-style: clean text beside the pointer, NO box.
+        // Premium typography: white medium text, soft dark shadow so
+        // it reads over any app. High-contrast option restores a
+        // solid black pill for users who need it.
+        label = Ui.text(this, "", 16, 0xFFFFFFFF, Ui.fontMedium());
+        label.setLetterSpacing(0.01f);
+        label.setLineSpacing(Ui.dp(this, 2), 1.05f);
+        if (Store.highContrast(this)) {
+            label.setBackground(Ui.rounded(0xF2000000, 0xFFFFFFFF, 14, this));
+            label.setPadding(Ui.dp(this, 12), Ui.dp(this, 7),
+                    Ui.dp(this, 12), Ui.dp(this, 7));
+        } else {
+            label.setBackground(null);
+            label.setShadowLayer(Ui.dp(this, 6), 0, Ui.dp(this, 2),
+                    0xCC000000);
+            label.setPadding(Ui.dp(this, 4), Ui.dp(this, 2),
+                    Ui.dp(this, 4), Ui.dp(this, 2));
+        }
         label.setMaxWidth(Ui.dp(this, 260));
         label.setMaxLines(5);
         LinearLayout.LayoutParams labelLp = Ui.lp(
@@ -651,9 +663,22 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                         return;
                     }
                 }
+                boolean wasHidden = label.getVisibility() != View.VISIBLE;
                 label.setVisibility(View.VISIBLE);
                 label.setText(text);
-                label.setTextSize(expanded ? 15 : 13);
+                label.setTextSize(expanded ? 16 : 14);
+                if (wasHidden && !Ui.reducedMotion(OverlayService.this)) {
+                    // Smooth expand in, Freefall-style.
+                    label.setAlpha(0f);
+                    label.setScaleX(0.92f);
+                    label.setScaleY(0.92f);
+                    label.setPivotX(0f);
+                    label.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                            .setDuration(240)
+                            .setInterpolator(new android.view.animation
+                                    .DecelerateInterpolator(1.6f))
+                            .start();
+                }
                 label.setMaxWidth(Ui.dp(OverlayService.this, expanded ? 280 : 220));
                 label.setMaxLines(expanded ? 5 : 3);
                 label.setEllipsize(expanded ? null
