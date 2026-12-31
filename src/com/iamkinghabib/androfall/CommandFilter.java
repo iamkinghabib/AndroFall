@@ -25,6 +25,9 @@ public final class CommandFilter {
         VOLUME,       // argument = up/down/mute/unmute
         TYPE_TEXT,    // argument = text to type in the focused field
         REPEAT,       // "again" / "a little more" after a scroll
+        CONTINUOUS_SCROLL, // argument = down/up/"" (keep last) — repeats until stop
+        STOP_ACTION,  // "stop" — stops a continuous action, else pauses
+        CURSOR_SPEED, // argument = faster/slower
         STOP_LISTENING, CLOSE,
         GEMINI        // real command that needs screen understanding
     }
@@ -61,7 +64,8 @@ public final class CommandFilter {
             "select", "choose", "pick", "enter", "exit", "leave", "return", "navigate",
             "dial", "ring", "mute", "unmute", "lock", "unlock", "restart", "refresh",
             "reload", "expand", "collapse", "minimize", "maximize", "pin", "unpin",
-            "archive", "block", "unblock", "report", "edit", "rename", "upload"));
+            "archive", "block", "unblock", "report", "edit", "rename", "upload",
+            "understand", "learn", "explore", "study", "train", "keep", "continue"));
 
     /** Non-English function words: background TV/game speech, not a command. */
     private static final Set<String> FOREIGN = new HashSet<String>(Arrays.asList(
@@ -79,7 +83,56 @@ public final class CommandFilter {
             "rotation", "location", "nfc", "screen", "display", "dark",
             "disturb", "notifications", "alarm", "camera", "microphone"));
 
+    /** Words that mean "open ..." is a sentence about content on screen,
+     *  not "open <app>": determiners/ordinals/prepositions inside the
+     *  phrase ("open the fourth photo in December") must route to the
+     *  screen agent, never launch an app named by a noun in the sentence. */
+    private static final Set<String> OPEN_SENTENCE_WORDS = new HashSet<String>(Arrays.asList(
+            "the", "a", "an", "this", "that", "these", "those", "my", "your",
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+            "eighth", "ninth", "tenth", "eleventh", "twelfth", "last", "next",
+            "in", "on", "at", "from", "for", "with", "inside", "under",
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+            "nine", "ten", "eleven", "twelve", "photo", "photos", "picture",
+            "pictures", "video", "videos", "message", "messages", "chat",
+            "file", "files", "document", "documents", "link", "page",
+            "january", "february", "march", "april", "may", "june", "july",
+            "august", "september", "october", "november", "december"));
+
+    /** Trailing words that mean he has not finished the sentence yet. */
+    private static final Set<String> INCOMPLETE_TAIL = new HashSet<String>(Arrays.asList(
+            "the", "a", "an", "this", "that", "these", "those", "my", "your",
+            "in", "on", "at", "from", "for", "with", "to", "of", "and", "or",
+            "then", "into", "inside", "under", "over", "by", "about",
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+            "eighth", "ninth", "tenth", "last", "next",
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+            "nine", "ten", "eleven", "twelve", "twenty", "thirty",
+            "january", "february", "march", "april", "may", "june", "july",
+            "august", "september", "october", "november", "december"));
+
     private CommandFilter() {
+    }
+
+    /**
+     * True when the words so far look like an unfinished sentence, so
+     * endpointing must wait longer instead of cutting him off mid-thought:
+     * ends in an article/preposition/ordinal/number/month, or is an
+     * "open the <ordinal> ..." content sentence still being spoken.
+     */
+    public static boolean looksIncomplete(String heard) {
+        String t = normalize(heard);
+        if (t.isEmpty()) return false;
+        String[] w = t.split(" ");
+        if (INCOMPLETE_TAIL.contains(w[w.length - 1])) return true;
+        // "open the fourth photo in the ..." — content sentence; give
+        // him room to finish even between phrases.
+        if ((w[0].equals("open") || w[0].equals("show") || w[0].equals("tap")
+                || w[0].equals("click")) && w.length >= 3
+                && (w[1].equals("the") || w[1].equals("a") || w[1].equals("my"))) {
+            return true;
+        }
+        return false;
     }
 
     public static String normalize(String s) {
@@ -146,11 +199,40 @@ public final class CommandFilter {
         if (t.equals("scroll up") || t.equals("swipe down") || t.equals("page up")) {
             return v(Kind.SCROLL_UP);
         }
-        if (t.equals("stop") || t.equals("cancel") || t.equals("stop it now")) {
+        // Continuous scrolling: "continue scrolling unless I say stop"
+        // must keep scrolling — not one scroll then done. Checked
+        // before stop/repeat so the "stop" inside the sentence is
+        // part of the instruction, not a stop command.
+        {
+            String dir = continuousScrollDir(t);
+            if (dir != null) return new Verdict(Kind.CONTINUOUS_SCROLL, dir);
+        }
+        // Stop synonyms — not only exact "stop".
+        if (t.equals("stop") || t.equals("cancel") || t.equals("stop it now")
+                || t.equals("stop scrolling") || t.equals("stop scroll")
+                || t.equals("not anymore") || t.equals("no more")
+                || t.equals("enough") || t.equals("thats enough")
+                || t.equals("that s enough") || t.equals("that s it")
+                || t.equals("that is enough") || t.equals("thats it")
+                || t.equals("stop now") || t.equals("quit scrolling")
+                || t.equals("stop doing that") || t.equals("dont do that")
+                || t.equals("do not do that")) {
+            return v(Kind.STOP_ACTION);
+        }
+        if (t.equals("stop everything") || t.equals("cancel everything")
+                || t.equals("stop all")) {
             return v(Kind.STOP_LISTENING);
         }
+        if (t.equals("cursor faster") || t.equals("faster cursor")
+                || t.equals("make cursor faster")) {
+            return new Verdict(Kind.CURSOR_SPEED, "faster");
+        }
+        if (t.equals("cursor slower") || t.equals("slower cursor")
+                || t.equals("make cursor slower")) {
+            return new Verdict(Kind.CURSOR_SPEED, "slower");
+        }
         if (t.equals("again") || t.equals("a little more") || t.equals("more")
-                || t.equals("keep scrolling") || t.equals("continue")) {
+                || t.equals("continue")) {
             return v(Kind.REPEAT);
         }
         if (t.startsWith("type ") && t.length() > 5) {
@@ -219,14 +301,41 @@ public final class CommandFilter {
             }
         }
         if ((words[0].equals("open") || words[0].equals("launch") || words[0].equals("start"))
-                && words.length >= 2 && words.length <= 5
-                && !t.contains(" and ") && !t.contains(" then ")) {
+                && words.length >= 2) {
+            // Instant ONLY when the whole utterance is exactly
+            // "open <app name>" and nothing after it. Any determiner,
+            // ordinal, preposition, date or content noun inside means
+            // it is a sentence about the screen ("open the fourth
+            // photo in the December twenty three") — that falls
+            // through to GEMINI below and never launches an app
+            // matching a noun inside the sentence. A lone leading
+            // "the" before a short app name ("open the photos") is
+            // still an app; "the" anywhere else is a sentence.
             String app = t.substring(words[0].length()).trim();
-            app = app.replaceFirst("^(the|app) ", "").replaceFirst(" app$", "").trim();
-            if (!app.isEmpty() && !FILLER.contains(app)) {
-                return new Verdict(Kind.OPEN_APP, app);
+            String stripped = app.replaceFirst("^(the|app) ", "")
+                    .replaceFirst(" app$", "").trim();
+            boolean sentence = words.length > 5
+                    || t.contains(" and ") || t.contains(" then ");
+            if (!sentence) {
+                for (String w : stripped.split(" ")) {
+                    // "clash of clans" is an app name, not a sentence.
+                    if (w.equals("of") && stripped.equals("clash of clans")) continue;
+                    if (OPEN_SENTENCE_WORDS.contains(w) || w.equals("of")) {
+                        // Single content word alone can be the app
+                        // itself: "open photos", "open camera"-style.
+                        if (!(stripped.split(" ").length == 1
+                                && (w.equals("photos") || w.equals("photo")))) {
+                            sentence = true;
+                            break;
+                        }
+                    }
+                }
             }
-            return v(Kind.IGNORE);
+            if (!sentence && !stripped.isEmpty() && !FILLER.contains(stripped)) {
+                return new Verdict(Kind.OPEN_APP, stripped);
+            }
+            if (!sentence) return v(Kind.IGNORE);
+            // sentence: fall through to GEMINI classification below
         }
 
         // --- not a command: ignore silently ---
@@ -266,6 +375,46 @@ public final class CommandFilter {
         // "telegram open", "lights off" style trailing commands are rare;
         // anything else is treated as background talk, not a command.
         return v(Kind.IGNORE);
+    }
+
+    /**
+     * Direction for a continuous-scroll command, "" = keep last
+     * direction, null = not continuous. Covers: continue/keep
+     * scrolling [down|up] [unless/until I say stop], scroll
+     * continuously, keep scroll down, don't stop scrolling,
+     * scroll until I say stop, keep swiping up/down.
+     */
+    static String continuousScrollDir(String t) {
+        boolean scrollWord = t.contains("scroll") || t.contains("swiping")
+                || t.contains("swipe");
+        if (!scrollWord) return null;
+        boolean continuous = t.startsWith("continue ")
+                || t.startsWith("keep ")
+                || t.contains("continuously")
+                || t.contains("until i say stop")
+                || t.contains("unless i say stop")
+                || t.contains("until i tell you")
+                || t.contains("dont stop") || t.contains("don't stop")
+                || t.contains("do not stop")
+                || t.contains("non stop") || t.contains("nonstop");
+        if (!continuous) return null;
+        // Words allowed around the scroll verb — anything else means
+        // a different sentence (e.g. "keep scrolling to the photo").
+        String rest = t.replaceAll(
+                "\\b(continue|keep|scrolling|scroll|swiping|swipe|"
+                        + "continuously|down|up|unless|until|i|say|tell|you|"
+                        + "stop|to|dont|do|not|non|please|the|page|going|on)\\b",
+                " ").replaceAll("\\s+", " ").trim();
+        if (!rest.isEmpty()) return null;
+        if (t.contains("scroll up") || t.contains("scrolling up")
+                || t.contains("swipe down") || t.contains("swiping down")) {
+            return "up";
+        }
+        if (t.contains("scroll down") || t.contains("scrolling down")
+                || t.contains("swipe up") || t.contains("swiping up")) {
+            return "down";
+        }
+        return "";
     }
 
     /** Drawer words as the recognizer produces them for "drawer". */

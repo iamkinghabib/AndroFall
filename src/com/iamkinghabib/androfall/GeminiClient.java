@@ -329,7 +329,12 @@ public class GeminiClient implements BrainProvider {
         HttpURLConnection conn = null;
         try {
             String m = URLEncoder.encode(model.trim(), "UTF-8");
-            URL url = new URL(BASE + "/models/" + m + ":generateContent");
+            // Planner steps stream (streamGenerateContent SSE) so the
+            // action executes the moment its JSON line completes;
+            // transcription stays a plain fast call.
+            URL url = new URL(BASE + "/models/" + m
+                    + (wantJson ? ":streamGenerateContent?alt=sse"
+                                : ":generateContent"));
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             // Slow-4G friendly: generous timeouts, longer once we know the
@@ -371,6 +376,20 @@ public class GeminiClient implements BrainProvider {
             }
 
             int code = conn.getResponseCode();
+            if (wantJson && code >= 200 && code < 300) {
+                String streamed = readStreamedAction(conn.getInputStream());
+                if (System.currentTimeMillis() - startedAt > 15000) {
+                    slowNetwork = true;
+                }
+                if (streamed != null && !streamed.trim().isEmpty()) {
+                    r.text = streamed;
+                    return r;
+                }
+                r.error = "Gemini sent an empty answer.";
+                r.shortError = "Gemini sent an empty answer";
+                r.retryable = true;
+                return r;
+            }
             InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
             String resp = readAll(in);
             if (System.currentTimeMillis() - startedAt > 15000) slowNetwork = true;
@@ -435,6 +454,45 @@ public class GeminiClient implements BrainProvider {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    /** Read SSE chunks; return as soon as one action JSON completes. */
+    private static String readStreamedAction(InputStream in) {
+        StringBuilder text = new StringBuilder();
+        try {
+            java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(in,
+                            StandardCharsets.UTF_8));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (!line.startsWith("data:")) continue;
+                String data = line.substring(5).trim();
+                if (data.isEmpty() || data.equals("[DONE]")) continue;
+                try {
+                    JSONObject json = new JSONObject(data);
+                    JSONArray candidates = json.optJSONArray("candidates");
+                    if (candidates == null || candidates.length() == 0) {
+                        continue;
+                    }
+                    JSONObject first = candidates.optJSONObject(0);
+                    JSONObject c = first != null
+                            ? first.optJSONObject("content") : null;
+                    JSONArray ps = c != null ? c.optJSONArray("parts") : null;
+                    if (ps != null) {
+                        for (int i = 0; i < ps.length(); i++) {
+                            JSONObject part = ps.optJSONObject(i);
+                            if (part != null && part.has("text")) {
+                                text.append(part.optString("text"));
+                            }
+                        }
+                    }
+                } catch (Exception ignored) { }
+                String complete = ProviderSupport.completeActionJson(
+                        text.toString());
+                if (complete != null) return complete;
+            }
+        } catch (Exception ignored) { }
+        return text.toString();
     }
 
     /**

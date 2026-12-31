@@ -56,7 +56,18 @@ public final class AudioCapture {
 
     private static final int SAMPLE_RATE = 16000;
     private static final long MAX_SEGMENT_MS = 20000;
-    private static final long SILENCE_MS = 650;
+    /** Utterance endpoint: wait this long after he stops speaking
+     *  before acting, so a command is never cut off mid-sentence.
+     *  Base ~1.0 s; OverlayService raises it while the live words
+     *  look like an unfinished sentence (see setSilenceMs). */
+    public static final long BASE_SILENCE_MS = 1000;
+    public static final long INCOMPLETE_SILENCE_MS = 1800;
+    private volatile long silenceMs = BASE_SILENCE_MS;
+
+    /** Adaptive endpointing from the live transcript. */
+    public void setSilenceMs(long ms) {
+        silenceMs = Math.max(300, Math.min(ms, 2500));
+    }
     private static final long MIN_SPEECH_MS = 320;
     private static final double SPEECH_RMS = 340;
 
@@ -452,7 +463,7 @@ public final class AudioCapture {
                     voicedMs += n * 1000L / SAMPLE_RATE;
                 }
 
-                boolean ended = now - lastSpeechAt > SILENCE_MS
+                boolean ended = now - lastSpeechAt > silenceMs
                         || now - segmentStart > MAX_SEGMENT_MS;
                 if (ended) {
                     inSpeech = false;

@@ -65,6 +65,13 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     private LinearLayout root;
     private Ui.CursorView cursor;
     private TextView label;
+    private TextView execIndicator;
+    private Ui.GuideView guideView;
+    // Command queue: give commands one after another, executed in
+    // order. Bottom indicator shows executing/queued; done ones vanish.
+    private final java.util.ArrayDeque<String> commandQueue =
+            new java.util.ArrayDeque<String>();
+    private String executingNow = null;
     /** Cursor rest position (bottom-centre until dragged elsewhere). */
     private int restX = -1;
     private int restY = -1;
@@ -100,6 +107,13 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     private volatile boolean utteranceMediaPlaying = false;
     private CommandFilter.Kind lastLocalKind = null;
     private String lastLocalArg = "";
+    // Continuous action (e.g. "continue scrolling unless I say stop"):
+    // repeats at a natural pace while listening stays LIVE, so "stop"
+    // or any new command ends it instantly.
+    private boolean continuousActive = false;
+    private String continuousDir = "down";
+    private int continuousGen = 0;
+    private long continuousStartedAt = 0;
     private boolean micRetryLogged = false;
     /** Key-invalid label shown beside the cursor once, not per utterance. */
     private boolean keyInvalidAnnounced = false;
@@ -117,7 +131,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         @Override
         public void run() {
             if (userPaused) return;
-            if (mode == Mode.LISTENING && !capture.isRunning()) {
+            if ((mode == Mode.LISTENING || AgentEngine.isRunning()
+                    || continuousActive) && !capture.isRunning()) {
                 LogBook.add("Mic had stopped - restarted it by itself.");
                 capture.start();
             }
@@ -163,8 +178,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     };
 
     private BrainProvider brain() {
-        // Gemini only in this build. Future providers plug in here.
-        return new GeminiClient(this);
+        // Saved APIs with failover: one not working, another takes over.
+        return new FailoverBrain(this);
     }
 
     @Override
@@ -181,6 +196,25 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         vosk = VoskStt.get(this);
         vosk.initAsync(VoskStt.appPhrases(this)); // on-device ears + app grammar
         GeminiClient.setModelChain(Store.cachedModels(this));
+        for (Store.ApiEntry e : Store.apiEntries(this)) {
+            ProviderSupport.setModelChain(e.id, Store.entryModels(this, e.id));
+        }
+        ProviderSupport.setSwitchListener(new ProviderSupport.SwitchListener() {
+            @Override
+            public void onModelSwitch(String chainId, String fromModel,
+                                      String toModel, String shortReason) {
+                Store.setEntryModel(OverlayService.this, chainId, toModel, toModel);
+                String line = shortReason + " — switched model to " + toModel + ".";
+                LogBook.addOnce("switch:" + chainId + ":" + fromModel
+                        + "->" + toModel, line);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mode == Mode.WORKING) setLabel(line, true);
+                    }
+                });
+            }
+        });
         GeminiClient.setSwitchListener(new GeminiClient.SwitchListener() {
             @Override
             public void onModelSwitch(String fromModel, String toModel, String shortReason) {
@@ -313,6 +347,64 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         label.setVisibility(View.GONE);
         root.addView(label, labelLp);
 
+        guideView = new Ui.GuideView(this);
+        guideView.setVisibility(View.GONE);
+        WindowManager.LayoutParams guideParams =
+                new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+        try {
+            wm.addView(guideView, guideParams);
+        } catch (Exception ignored) { }
+        // Touch takeover pauses the agent; user input wins.
+        AgentEngine.takeoverListener = new Runnable() {
+            @Override public void run() {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!AgentEngine.isRunning()) return;
+                        AgentEngine.stop("You took over — paused.");
+                        executingNow = null;
+                        updateExecIndicator();
+                        setLabel("You took over — paused. "
+                                + "Say a command to continue.", true);
+                        startListening();
+                    }
+                });
+            }
+        };
+
+        // Bottom executing indicator (Freefall one-dot style).
+        execIndicator = Ui.text(this, "", 13, 0xFFEEF2FF,
+                Ui.fontMedium());
+        execIndicator.setBackground(Ui.rounded(0xE61B2560, 0x665B6CFF,
+                999, this));
+        execIndicator.setElevation(Ui.dp(this, 8));
+        execIndicator.setPadding(Ui.dp(this, 16), Ui.dp(this, 9),
+                Ui.dp(this, 16), Ui.dp(this, 9));
+        execIndicator.setMaxWidth(Ui.dp(this, 320));
+        execIndicator.setSingleLine(true);
+        execIndicator.setEllipsize(
+                android.text.TextUtils.TruncateAt.END);
+        execIndicator.setVisibility(View.GONE);
+        WindowManager.LayoutParams execParams =
+                new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+        execParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        execParams.y = Ui.dp(this, 36);
+        try {
+            wm.addView(execIndicator, execParams);
+        } catch (Exception ignored) { }
+
         params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -432,7 +524,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                         Math.max(0, dm.heightPixels - Ui.dp(OverlayService.this, 44)));
                 if (flyAnimator != null) flyAnimator.cancel();
                 flyAnimator = ValueAnimator.ofFloat(0f, 1f);
-                flyAnimator.setDuration(480);
+                flyAnimator.setDuration(Math.round(480 / Store.cursorSpeed(OverlayService.this)));
                 flyAnimator.setInterpolator(
                         new android.view.animation.DecelerateInterpolator(1.6f));
                 flyAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
@@ -489,9 +581,10 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 }
                 ui.removeCallbacks(dotsTick);
                 if (m == Mode.LISTENING) {
-                    // Idle: just the small cursor at rest, no text beside it
-                    // (unless words are already showing).
-                    if (liveTranscript.isEmpty()) {
+                    if (continuousActive && liveTranscript.isEmpty()) {
+                        setLabel("Scrolling " + continuousDir
+                                + "… say stop", true);
+                    } else if (liveTranscript.isEmpty()) {
                         setLabel(null, false);
                         returnToRest();
                     } else if (text != null) {
@@ -590,6 +683,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
 
     /** Tap cursor = pause/resume. While working, tap stops the task and pauses. */
     private void onCursorTap() {
+        if (continuousActive) stopContinuous("Stopped by tap.");
         if (mode == Mode.LISTENING) {
             userPaused = true;
             if (live != null) { live.cancel(); live = null; }
@@ -620,6 +714,19 @@ public class OverlayService extends Service implements AgentEngine.Listener {
 
     /** Begin (or resume) continuous listening, unless the user paused it. */
     private void startListening() {
+        if ((AgentEngine.isRunning() || continuousActive)
+                && !userPaused) {
+            // Executing, but ears stay open for queued commands/stop.
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                ensureLive();
+                capture.start();
+                acquireWakeLock();
+                ui.removeCallbacks(micWatchdog);
+                ui.postDelayed(micWatchdog, 3000);
+            }
+            return;
+        }
         if (userPaused) {
             setMode(Mode.PAUSED, "Paused — tap cursor to listen");
             return;
@@ -643,21 +750,23 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             setMode(Mode.PAUSED, "Allow microphone in Setup");
             return;
         }
-        if (KeyGate.isValid(this, Store.apiKey(this))) keyInvalidAnnounced = false;
+        if (KeyGate.isValid(this, Store.geminiKey(this))) keyInvalidAnnounced = false;
         boolean voskReady = vosk != null && vosk.isReady();
         setMode(Mode.LISTENING, voskReady ? "Listening…" : "Loading speech…");
         LogBook.add("Listening probe: mic permission granted, overlay "
                 + (Settings.canDrawOverlays(this) ? "on" : "OFF")
                 + ", accessibility "
                 + (AgentService.instance != null ? "on" : "not connected")
-                + ", Gemini key "
-                + (Store.apiKey(this).isEmpty() ? "missing (local commands only)"
-                        : "saved")
+                + ", active API "
+                + (Store.activeEntry(this) == null
+                        ? "none (local commands only)"
+                        : Store.providerDisplay(Store.activeEntry(this).provider)
+                                + " / " + Store.activeEntry(this).model)
                 + ", on-device speech "
                 + (voskReady ? "ready" : "loading") + ".");
         // Pre-warm DNS/TLS so Gemini verification is snappy; Live only
         // pre-warms when on-device ears are unavailable (see ensureLive).
-        GeminiClient.prewarm(this, Store.apiKey(this));
+        GeminiClient.prewarm(this, Store.geminiKey(this));
         ensureLive();
         capture.start();
         acquireWakeLock();
@@ -677,7 +786,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
      */
     private void ensureLive() {
         if (vosk != null && vosk.isReady()) return;
-        String key = Store.apiKey(this);
+        String key = Store.geminiKey(this);
         if (!KeyGate.geminiAllowed(this, key)) return;
         if (live == null || live.isDead()) {
             live = new LiveTranscriber(this, key, liveListener());
@@ -714,6 +823,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             interimSeen = false;
             voskPartialSeen = false;
             if (vosk != null) vosk.begin();
+            if (capture != null) capture.setSilenceMs(AudioCapture.BASE_SILENCE_MS);
             speechStartedAt = System.currentTimeMillis();
             synchronized (utterancePcm) { utterancePcm.reset(); }
             scheduleChunkCheck(utteranceId);
@@ -756,7 +866,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                             if (userPaused || utteranceHandled) return;
                             liveTranscript = text;
                             setLabel("\u201c" + text + "\u201d", true);
-                            maybeEarlyLocal(text, id);
+                            adaptEndpoint(text);
                         }
                     });
                 }
@@ -824,7 +934,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                         return;
                     }
                     if (KeyGate.geminiAllowed(OverlayService.this,
-                            Store.apiKey(OverlayService.this))) {
+                            Store.geminiKey(OverlayService.this))) {
                         // Verify/correct with Gemini STT, hints included.
                         if (live != null) live.abandonUtterance();
                         ui.post(new Runnable() {
@@ -859,7 +969,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 // On-device heard nothing: Gemini may still catch it,
                 // but only with a usable key.
                 if (!KeyGate.geminiAllowed(OverlayService.this,
-                        Store.apiKey(OverlayService.this))) {
+                        Store.geminiKey(OverlayService.this))) {
                     liveTranscript = "";
                     ui.post(new Runnable() {
                         @Override
@@ -870,7 +980,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             }
             if ((vosk == null || !vosk.isReady())
                     && !KeyGate.geminiAllowed(OverlayService.this,
-                            Store.apiKey(OverlayService.this))) {
+                            Store.geminiKey(OverlayService.this))) {
                 // Spoke before on-device speech finished loading and no
                 // Gemini key to fall back on: keep the words, process
                 // them the moment Vosk is ready. Never drop silently.
@@ -893,7 +1003,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 public void run() {
                     if (gen != commandGen) return;
                     if (!KeyGate.geminiAllowed(OverlayService.this,
-                            Store.apiKey(OverlayService.this))) {
+                            Store.geminiKey(OverlayService.this))) {
                         pendingWav = null;
                         if (live != null) live.abandonUtterance();
                         announceKeyInvalidOnce();
@@ -993,7 +1103,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                         liveTranscript = text;
                         // Words appear live beside the cursor.
                         setLabel("“" + text + "”", true);
-                        maybeEarlyLocal(text, utteranceId);
+                        adaptEndpoint(text);
                     }
                 });
             }
@@ -1079,6 +1189,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             case SCROLL_UP: case SCROLL_DOWN:
             case FLASHLIGHT: case VOLUME:
             case STOP_LISTENING: case CLOSE: case REPEAT:
+            case CONTINUOUS_SCROLL: case STOP_ACTION: case CURSOR_SPEED:
                 return true;
             case OPEN_APP:
                 // Only an exact/alias app name launches instantly. A
@@ -1135,7 +1246,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
      */
     private void transcribeAndRun(final byte[] wav, final int gen,
                                   final String onDeviceText) {
-        final String key = Store.apiKey(this);
+        final String key = Store.geminiKey(this);
         if (!KeyGate.geminiAllowed(this, key)) {
             pendingWav = null;
             if (onDeviceText != null && !onDeviceText.isEmpty()
@@ -1175,7 +1286,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 byte[] aac = AudioCompressor.toAac(pcm);
                 BrainProvider.Result r;
                 if (aac != null) {
-                    r = brain().transcribe(key, model,
+                    r = new GeminiClient(OverlayService.this).transcribe(key, model,
                             Base64.encodeToString(aac, Base64.NO_WRAP),
                             "audio/aac", hint);
                     // One WAV retry only when the format itself was
@@ -1183,13 +1294,13 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                     // retrying just spams and burns data.
                     if (r.error != null && r.httpCode == 400 && !r.keyInvalid) {
                         byte[] small = AudioCompressor.toWav8k(pcm);
-                        r = brain().transcribe(key, model,
+                        r = new GeminiClient(OverlayService.this).transcribe(key, model,
                                 Base64.encodeToString(small, Base64.NO_WRAP),
                                 "audio/wav", hint);
                     }
                 } else {
                     byte[] small = AudioCompressor.toWav8k(pcm);
-                    r = brain().transcribe(key, model,
+                    r = new GeminiClient(OverlayService.this).transcribe(key, model,
                             Base64.encodeToString(small, Base64.NO_WRAP),
                             "audio/wav", hint);
                 }
@@ -1268,31 +1379,29 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     }
 
     /**
-     * Upstream Freefall checks partial transcripts while you speak and
-     * starts as soon as the request is complete. Android version: if the
-     * live words already form a complete instant command (home / back /
-     * scroll / open app / stop) and stay unchanged for 600 ms, act now
-     * instead of waiting for the silence endpoint.
+     * Partials are DISPLAY ONLY — never acted on. In 0.0.14 a partial
+     * that already looked like a complete instant command acted after
+     * 350 ms unchanged, so "open the fourth photo in the December
+     * twenty three" fired on "photo" before Master finished speaking.
+     * Now nothing acts until the utterance actually ends (silence
+     * endpoint in AudioCapture). While he speaks, his live words show
+     * beside the pointer and the endpoint adapts: a sentence that
+     * looks unfinished gets a longer silence window.
      */
-    private void maybeEarlyLocal(final String text, final int id) {
-        CommandFilter.Verdict verdict = CommandFilter.classify(text);
-        // Early action only for instant exact commands. "open fiscal"
-        // (a mishear, no such app) must never act early — it waits for
-        // the final transcript + Gemini verification.
-        if (!isInstantExact(verdict)) return;
-        ui.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (id != utteranceId || utteranceHandled || userPaused) return;
-                if (!text.equals(liveTranscript)) return; // still talking/changing
-                utteranceHandled = true;
-                pendingWav = null;
-                capture.stop();
-                if (live != null) live.abandonUtterance();
-                LogBook.add("Acting on the complete command as spoken: \"" + text + "\"");
-                onHeard(text, false);
-            }
-        }, 350);
+    private void adaptEndpoint(String partialText) {
+        if (capture == null) return;
+        String t = CommandFilter.normalize(partialText);
+        if ((continuousActive || AgentEngine.isRunning())
+                && CommandFilter.classify(t).kind
+                        == CommandFilter.Kind.STOP_ACTION) {
+            capture.setSilenceMs(350); // stop must land instantly
+            return;
+        }
+        long base = Store.assistive(this) ? 1700
+                : AudioCapture.BASE_SILENCE_MS;
+        capture.setSilenceMs(CommandFilter.looksIncomplete(partialText)
+                ? Math.max(base, AudioCapture.INCOMPLETE_SILENCE_MS)
+                : base);
     }
 
     /**
@@ -1307,7 +1416,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 if (id != utteranceId || utteranceHandled || userPaused) return;
                 if (vosk != null && vosk.isReady()) return; // words already instant
                 if (!KeyGate.geminiAllowed(OverlayService.this,
-                        Store.apiKey(OverlayService.this))) return;
+                        Store.geminiKey(OverlayService.this))) return;
                 if (interimSeen || chunkInFlight || chunkCount >= 3) return;
                 if (System.currentTimeMillis() - speechStartedAt < 4000) {
                     scheduleChunkCheck(id);
@@ -1316,7 +1425,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 final byte[] pcm;
                 synchronized (utterancePcm) { pcm = utterancePcm.toByteArray(); }
                 if (pcm.length < 16000 * 2 * 2) { scheduleChunkCheck(id); return; }
-                final String key = Store.apiKey(OverlayService.this);
+                final String key = Store.geminiKey(OverlayService.this);
                 if (key.isEmpty()) return;
                 chunkInFlight = true;
                 chunkCount++;
@@ -1325,9 +1434,9 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                     public void run() {
                         byte[] aac = AudioCompressor.toAac(pcm);
                         BrainProvider.Result r = aac != null
-                                ? brain().transcribe(key, Store.model(OverlayService.this),
+                                ? new GeminiClient(OverlayService.this).transcribe(key, Store.model(OverlayService.this),
                                         Base64.encodeToString(aac, Base64.NO_WRAP), "audio/aac")
-                                : brain().transcribe(key, Store.model(OverlayService.this),
+                                : new GeminiClient(OverlayService.this).transcribe(key, Store.model(OverlayService.this),
                                         Base64.encodeToString(
                                                 AudioCompressor.toWav8k(pcm), Base64.NO_WRAP),
                                         "audio/wav");
@@ -1341,7 +1450,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                                 if (!text.isEmpty() && !interimSeen) {
                                     liveTranscript = text;
                                     setLabel("\u201c" + text + "\u201d", true);
-                                    maybeEarlyLocal(text, id);
+                                    adaptEndpoint(text);
                                 }
                                 scheduleChunkCheck(id);
                             }
@@ -1360,6 +1469,22 @@ public class OverlayService extends Service implements AgentEngine.Listener {
      */
     private void onHeard(String heard, boolean typed) {
         CommandFilter.Verdict verdict = CommandFilter.classify(heard);
+        if (verdict.kind == CommandFilter.Kind.STOP_ACTION
+                && (continuousActive || AgentEngine.isRunning())) {
+            // Stop (any synonym) ends what's executing; queued
+            // commands then run in order, listening stays on.
+            if (continuousActive) {
+                stopContinuous("Heard stop — scrolling stopped.");
+            }
+            if (AgentEngine.isRunning()) {
+                AgentEngine.stop("Stopped by you.");
+                executingNow = null;
+            }
+            liveTranscript = "";
+            updateExecIndicator();
+            runNextQueued();
+            return;
+        }
         if (pendingQuestion != null && !typed
                 && pendingQuestion.contains("Say yes to confirm")) {
             String answer = CommandFilter.normalize(heard);
@@ -1387,6 +1512,23 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             }
             // New command wins; the old question is dropped, not glued on.
         }
+        String shortcut = Store.shortcutFor(this, heard);
+        if (shortcut != null && !shortcut.isEmpty()) {
+            LogBook.add("Shortcut \"" + heard + "\" -> " + shortcut);
+            if (AgentEngine.isRunning() || continuousActive) {
+                enqueueCommand(shortcut);
+            } else {
+                runCommand(shortcut, heard);
+            }
+            return;
+        }
+        if ((AgentEngine.isRunning() || continuousActive)
+                && verdict.kind != CommandFilter.Kind.IGNORE
+                && verdict.kind != CommandFilter.Kind.STOP_ACTION) {
+            // Busy executing: this command queues, in order.
+            enqueueCommand(heard);
+            return;
+        }
         switch (verdict.kind) {
             case IGNORE:
                 if (!typed) {
@@ -1397,7 +1539,19 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 }
                 runCommand(heard, heard);
                 return;
+            case STOP_ACTION:
+                // Nothing continuous running: "stop" pauses as before.
+                LogBook.add("Heard: \"" + heard + "\" — pausing listening.");
+                userPaused = true;
+                capture.stop();
+                setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+                return;
             case STOP_LISTENING:
+                commandQueue.clear();
+                executingNow = null;
+                if (continuousActive) stopContinuous("Stopped.");
+                AgentEngine.stop(null);
+                updateExecIndicator();
                 LogBook.add("Heard: \"" + heard + "\" — pausing listening.");
                 userPaused = true;
                 capture.stop();
@@ -1416,6 +1570,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             case OPEN_APP:
             case TYPE_TEXT:
             case REPEAT:
+            case CURSOR_SPEED:
+            case CONTINUOUS_SCROLL:
                 runLocal(verdict, heard);
                 return;
             case PLAY_MUSIC:
@@ -1431,6 +1587,10 @@ public class OverlayService extends Service implements AgentEngine.Listener {
 
     /** Instant on-phone commands: no Gemini round-trip, one step, done. */
     private void runLocal(CommandFilter.Verdict verdict, String heard) {
+        if (verdict.kind == CommandFilter.Kind.CONTINUOUS_SCROLL) {
+            startContinuous(verdict.argument, heard);
+            return;
+        }
         capture.stop();
         AgentService svc = AgentService.instance;
         String label;
@@ -1497,6 +1657,13 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                             dm.heightPixels * 72 / 100, 300);
                     label = "Scrolled up";
                 }
+                logLine = label + " (local, instant).";
+                break;
+            }
+            case CURSOR_SPEED: {
+                float v = Store.adjustCursorSpeed(this,
+                        verdict.argument.equals("faster"));
+                label = "Cursor speed " + Math.round(v * 100) + "%";
                 logLine = label + " (local, instant).";
                 break;
             }
@@ -1599,6 +1766,86 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 if (!userPaused && mode == Mode.WORKING) startListening();
             }
         }, 500);
+    }
+
+    /**
+     * Keep scrolling at a natural pace until Master says stop, gives
+     * a new command, taps the cursor, or the safety limit hits.
+     * Listening stays live the whole time (mic never closes).
+     */
+    private void startContinuous(String dir, String heard) {
+        AgentService svc = AgentService.instance;
+        if (svc == null) {
+            LogBook.add("Accessibility is OFF — cannot scroll.");
+            setMode(Mode.WORKING, "Accessibility is off");
+            ui.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (!userPaused) startListening();
+                }
+            }, 1500);
+            return;
+        }
+        if (dir == null || dir.isEmpty()) {
+            dir = lastLocalKind == CommandFilter.Kind.SCROLL_UP
+                    ? "up" : "down";
+        }
+        continuousDir = dir;
+        continuousActive = true;
+        executingNow = "scroll " + dir + " until you say stop";
+        updateExecIndicator();
+        continuousStartedAt = System.currentTimeMillis();
+        final int gen = ++continuousGen;
+        lastLocalKind = dir.equals("up")
+                ? CommandFilter.Kind.SCROLL_UP
+                : CommandFilter.Kind.SCROLL_DOWN;
+        LogBook.add("Heard: \"" + heard + "\" — scrolling " + dir
+                + " continuously until you say stop.");
+        liveTranscript = "";
+        startListening(); // mic stays live for "stop"
+        setLabel("Scrolling " + dir + "… say stop", true);
+        continuousStep(gen);
+    }
+
+    private void continuousStep(final int gen) {
+        if (!continuousActive || gen != continuousGen || userPaused) return;
+        if (System.currentTimeMillis() - continuousStartedAt
+                > 10 * 60 * 1000L) {
+            stopContinuous("Continuous scrolling safety limit (10 min).");
+            startListening();
+            return;
+        }
+        AgentService svc = AgentService.instance;
+        if (svc == null) {
+            stopContinuous("Accessibility turned off — scrolling stopped.");
+            return;
+        }
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int cx = dm.widthPixels / 2;
+        if (continuousDir.equals("up")) {
+            svc.swipe(cx, dm.heightPixels * 32 / 100, cx,
+                    dm.heightPixels * 68 / 100, 420);
+        } else {
+            svc.swipe(cx, dm.heightPixels * 68 / 100, cx,
+                    dm.heightPixels * 32 / 100, 420);
+        }
+        if (liveTranscript.isEmpty()) {
+            setLabel("Scrolling " + continuousDir + "… say stop", true);
+        }
+        ui.postDelayed(new Runnable() {
+            @Override public void run() { continuousStep(gen); }
+        }, Store.assistive(this) ? 2400 : 1500);
+    }
+
+    private void stopContinuous(String why) {
+        if (!continuousActive) return;
+        continuousActive = false;
+        continuousGen++;
+        if (executingNow != null
+                && executingNow.startsWith("scroll ")) {
+            executingNow = null;
+        }
+        updateExecIndicator();
+        LogBook.add(why);
     }
 
     private boolean needAccessibility(AgentService svc) {
@@ -1717,20 +1964,91 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         return InstalledApps.launch(this, match);
     }
 
+    private void updateExecIndicator() {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (execIndicator == null) return;
+                if (executingNow == null && commandQueue.isEmpty()) {
+                    execIndicator.setVisibility(View.GONE);
+                    return;
+                }
+                StringBuilder sb = new StringBuilder("● ");
+                if (executingNow != null) {
+                    sb.append("Executing: ").append(executingNow);
+                }
+                if (!commandQueue.isEmpty()) {
+                    if (executingNow != null) sb.append("  ·  ");
+                    sb.append("Queued: ").append(commandQueue.peek());
+                    if (commandQueue.size() > 1) {
+                        sb.append(" (+").append(commandQueue.size() - 1)
+                                .append(")");
+                    }
+                }
+                execIndicator.setText(sb.toString());
+                execIndicator.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    private void enqueueCommand(String task) {
+        if (commandQueue.size() >= 10) {
+            LogBook.add("Queue full — dropped: \"" + task + "\"");
+            return;
+        }
+        commandQueue.add(task);
+        LogBook.add("Queued (" + commandQueue.size() + "): \""
+                + task + "\" — will run in order.");
+        setLabel("Queued: " + task, true);
+        if (Store.speakStatus(this)) speak("Queued: " + task, false);
+        updateExecIndicator();
+        startListening(); // keep hearing more commands / stop
+    }
+
+    /** Run the next queued command, or go back to plain listening. */
+    private void runNextQueued() {
+        String next = commandQueue.poll();
+        updateExecIndicator();
+        if (next == null || userPaused) {
+            if (!userPaused) startListening();
+            return;
+        }
+        LogBook.add("Executing queued: \"" + next + "\"");
+        onHeard(next, true);
+    }
+
     private void runCommand(String task, String shown) {
         runCommand(task, shown, false);
     }
 
     private void runCommand(String task, String shown, boolean riskyConfirmed) {
-        String key = Store.apiKey(this);
-        if (!KeyGate.geminiAllowed(this, key)) {
-            // Screen tasks need Gemini; local commands already ran.
-            // Show it once and keep listening — never pause dead.
-            if (key.isEmpty()) {
+        if (AgentEngine.isRunning() && !riskyConfirmed) {
+            enqueueCommand(task);
+            return;
+        }
+        Store.ApiEntry entry = Store.activeEntry(this);
+        String key = entry != null ? Store.entryKey(this, entry.id) : "";
+        boolean anyWorking = !Health.rankedWorkingEntries(this).isEmpty();
+        if (!anyWorking && (entry == null || key.isEmpty()
+                || KeyGate.isInvalid(this, entry.provider, key)
+                || entry.model == null || entry.model.isEmpty())) {
+            // Screen tasks need a saved API + chosen model; local
+            // commands already ran. Show once, keep listening.
+            if (entry == null || key.isEmpty()) {
                 LogBook.addOnce("no-key",
-                        "No Gemini API key saved yet, so screen tasks cannot run. "
+                        "No API key saved yet, so screen tasks cannot run. "
                                 + "On-device commands still work.");
-                setMode(Mode.WORKING, "Add your Gemini key in Androfall");
+                setMode(Mode.WORKING, "Add an API key in Androfall");
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!userPaused && mode == Mode.WORKING) {
+                            liveTranscript = "";
+                            startListening();
+                        }
+                    }
+                }, 1800);
+            } else if (entry.model == null || entry.model.isEmpty()) {
+                setMode(Mode.WORKING, "Pick a model in Androfall Model page");
                 ui.postDelayed(new Runnable() {
                     @Override
                     public void run() {
@@ -1745,8 +2063,12 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             }
             return;
         }
-        capture.stop(); // mic closed while acting
         lastTask = task;
+        Store.ApiEntry ae = Store.activeEntry(this);
+        executingNow = shown + (ae != null
+                ? "  ·  screen → " + Store.providerDisplay(ae.provider)
+                : "");
+        updateExecIndicator();
         setMode(Mode.WORKING, "“" + shown + "”");
         final int gen = commandGen;
         ui.postDelayed(new Runnable() {
@@ -1758,7 +2080,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 }
             }
         }, 12000);
-        AgentEngine.start(brain(), key, Store.model(this), task, riskyConfirmed);
+        AgentEngine.start(this, brain(), key, entry.model, task, riskyConfirmed);
+        startListening(); // mic stays live: queue more, or say stop
     }
 
     // -------------------------------------------------------------------- TTS
@@ -1822,9 +2145,10 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             public void run() {
                 if (mode != Mode.SPEAKING) return; // already handled / paused
                 speechGen++;
-                if (listenAfterSpeech) {
-                    listenAfterSpeech = false;
-                    startListening();
+                listenAfterSpeech = false;
+                if (pendingQuestion == null
+                        && !commandQueue.isEmpty() && !userPaused) {
+                    runNextQueued();
                 } else {
                     startListening(); // back to always-listening
                 }
@@ -1860,6 +2184,20 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     }
 
     @Override
+    public void onGuide(final int x, final int y, final String label,
+                        String shape) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (guideView != null) guideView.show(x, y, label);
+                if (Store.speakStatus(OverlayService.this)
+                        && label != null && !label.isEmpty()) {
+                    speak(label, false);
+                }
+            }
+        });
+    }
+
+    @Override
     public void onLog(String line) {
         // LogBook already has it (AgentEngine.log writes there).
     }
@@ -1875,6 +2213,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         if (question) {
             pendingQuestion = spoken;
         }
+        executingNow = null; // done commands disappear from indicator
+        updateExecIndicator();
         setMode(Mode.SPEAKING, spoken);
         speak(spoken, true); // then straight back to listening
     }

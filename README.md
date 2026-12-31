@@ -6,6 +6,13 @@ direction, built for his phone first, then opened up for everyone.
 
 **Talk, it clicks.**
 
+**Who it's for:** people who cannot easily tap/swipe/type — disabled
+users who need fully hands-free phone control — and anyone automating
+their own repeated phone work by voice. Steady-pointer tolerance,
+spoken status, high-contrast labels, reduced-motion respect, custom
+shortcut phrases (one short phrase = a whole workflow), a privacy
+exclude list, and a learned map of your apps are built in.
+
 > **Androfall** = Android + Freefall, named by Habibur Rahman. The package is
 > now `com.iamkinghabib.androfall`, so 0.0.10 installs as a **fresh app beside
 > the old Freefall**: paste your Gemini key again, turn the permissions
@@ -19,7 +26,7 @@ using and **listens all the time** while it's on. Just **speak** a command —
 *"Open Facebook"*, *"Scroll down and tap the first video"*, *"Type hello and
 send it"* — your words appear **live beside the companion** as you talk, the
 companion **flies to the spot** it is about to tap, and Androfall performs **one**
-action at a time, looking again after each. Up to 12 steps per command —
+action at a time, looking again after each. Up to 30 steps per command —
 simple ones (home, back, open an app, scroll, type, again, play music,
 open YouTube/Google and search, flashlight, volume) run instantly on
 the phone with no Gemini round-trip. Coughs, filler words and background
@@ -141,17 +148,26 @@ call, or done.
 
 ## Setup
 
-1. **Install** `Androfall-0.0.14.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
+1. **Install** `Androfall-0.0.15.apk` (Android 11 / API 30 or newer). If you had the previous build, install **over** it — do not uninstall — and your saved API key
    carries over.
-2. **Gemini API key** (free): go to
-   [Google AI Studio](https://aistudio.google.com), sign in, tap
-   **Get API key**, create a key, and paste it into Androfall. The key is
-   stored only on your phone, inside the app, and sent only to Google's
-   Gemini API. Never share your key. You do **not** need a ChatGPT/OpenAI
-   API key.
-3. **Pick a model**: tap the **Model** row and choose from the list. Androfall
-   loads the live model list from Gemini using your key (fast Flash models
-   suit screen control best) — you never type a model name.
+2. **API key(s) — your own**: paste any key into **Model → Add API
+   key**. Androfall tests/scans it against the real provider endpoints
+   and detects the category itself: Google Gemini, OpenAI (ChatGPT
+   API), Anthropic Claude, DeepSeek, OpenRouter, Groq, Mistral,
+   xAI Grok, Together, Qwen (Alibaba), Kimi (Moonshot), or a custom
+   OpenAI-compatible base URL for anything else. Add several keys —
+   one per provider or more. Keys are stored only on your phone in
+   the Keystore vault and sent only to their own provider. Never
+   share your key. **Keys must be your own** — Androfall never
+   bundles, grabs, or uses shared/leaked keys. The **Get a free API
+   key** links in Model open the official free-key pages (Gemini AI
+   Studio, Groq, OpenRouter, Mistral, DeepSeek) so you can create
+   your own.
+3. **Pick a model**: no models show before a key tests correct. After
+   it validates, only that provider's models appear — whatever your
+   key actually unlocks (free account, free models; premium,
+   premium models) — working ones only, ranked best/most reliable
+   first, vision models above text-only. You never type a model name.
 4. **Permissions** (the app walks you through each with a checklist):
    - **Accessibility** — Androfall's eyes and hands. Find **Androfall**
      (usually under *Installed apps*) and switch it on.
@@ -175,11 +191,22 @@ On Xiaomi/HyperOS, also allow **Autostart** for Androfall and set its battery
 saver to **No restrictions** (App info → Battery), or the system may kill the
 cursor in the background.
 
-## The brain (Gemini only, for now)
+## The brain (many APIs, failover)
 
-This version uses **Google Gemini only**. The model is chosen from a picker
-fed by Gemini's live ListModels endpoint for your key, with a built-in
-fallback list if that fetch fails.
+Saved APIs: Gemini, OpenAI, Claude, DeepSeek, OpenRouter, Groq,
+Mistral, xAI Grok, Together, Qwen, Kimi, and custom
+OpenAI-compatible endpoints. Each key is auto-detected by testing it
+against the provider endpoints (prefix is only a try-order hint),
+category-labelled, and given its own live model list. Health is
+tracked per API + model (success/failure/timeout/cooldown): the
+Model page shows **only working** APIs/models, ranked most
+reliable/best first, vision above text-only; dead entries stay
+hidden until a retest succeeds. If a model fails, another model
+takes over; if a whole API fails (busy/quota/timeout/5xx/bad key),
+another saved API takes over automatically, and the working one
+sticks. Switches are logged in Activity. Speech-to-text
+verification stays Gemini (when a Gemini key is saved) or
+on-device only — other providers are the screen brain.
 
 **Automatic model switching:** if a model is busy (503 high demand), out of
 quota (429), not available on your key (404), **or simply times out**,
@@ -253,6 +280,14 @@ install over it.
   speech recognition and the bundled English model.
 - [Google Gemini](https://aistudio.google.com) — planning brain and
   speech-to-text verification, via the user's own free API key.
+- Skydive (desktop voice agent) — guide/show overlay, live correction
+  and user-takeover ideas, re-implemented for Android in 0.0.15.
+- OpenAI, Anthropic Claude, DeepSeek, OpenRouter, Groq, Mistral,
+  xAI, Together, Alibaba Qwen and Moonshot Kimi — optional planner
+  providers via the user's own keys; the executing indicator always
+  shows which provider the screen is sent to.
+- Transition list from the video "10 High Craft Transitions AI
+  Won't Do Unless You Ask" (creator unknown — not invented).
 
 ## Honest limits
 
@@ -268,6 +303,122 @@ install over it.
   label will tell you). On very slow mobile data a command can still take
   a while — Androfall keeps retrying other models and returns to listening
   by itself instead of getting stuck.
+
+## What's new in 0.0.15
+
+- **Waits for the full sentence:** partial transcripts are now display
+  only — Androfall never acts on a keyword mid-sentence. Before, a
+  partial that looked like a complete instant command acted after
+  350 ms unchanged, so "open the fourth photo in the December twenty
+  three" could fire on "photo". Now nothing acts until the utterance
+  ends: the silence endpoint is ~1.0 s, and stretches to ~1.8 s while
+  the live words look like an unfinished sentence (ends in an
+  article/preposition/ordinal/number/month, or an "open the …"
+  content sentence). Your live words still show beside the pointer
+  the whole time you speak; then it acts.
+- **"Open <app>" means exactly that:** opening an app instantly only
+  happens when the whole utterance is "open <app name>" and nothing
+  after it. A sentence with a determiner, ordinal, preposition, date
+  or content noun ("open the fourth photo…") goes to the Gemini
+  screen agent with a screenshot — it never launches an app matching
+  a noun inside the sentence. Home/back/drawer/scroll stay instant
+  as exact short commands; longer sentences go to the agent.
+- **Pause for banking:** one tap on Home stops the cursor and
+  listening and turns Androfall's own Accessibility service off, so
+  a banking app that blocks while accessibility is active can open.
+  Nothing is hidden from the bank — Androfall is genuinely off.
+  Resume with Start, which routes to Setup to switch Accessibility
+  back on.
+- **Many APIs at once, auto-detected:** paste any key (Gemini,
+  OpenAI/ChatGPT, Claude, DeepSeek, OpenRouter, Groq, Mistral,
+  xAI Grok, Together, Qwen, Kimi, or custom OpenAI-compatible base
+  URL) and Androfall scans it against the real endpoints, detects
+  the category, and only then shows that provider's models —
+  whatever your key unlocks. No models before a key validates;
+  wrong key = plain error, nothing saved, no fake list. Save
+  several keys together, each in the Keystore vault with its own
+  ranked model list; the existing Gemini key migrates as the first
+  entry, Gemini stays the default. **Get a free API key** links to
+  the official free-key pages — keys must be your own; no
+  bundled/shared/grabbed keys, ever.
+- **Failover + ranked working-only list:** health tracked per
+  API+model; model fails → next model, API fails → next saved API,
+  working one sticks, switches logged in Activity. Model page
+  shows only working APIs/models, best/most reliable first, vision
+  above text-only (text-only not used for screen tasks while a
+  vision model works); dead entries hidden until retest succeeds.
+- **Setup complete goes Home:** the moment setup becomes complete
+  (Gemini key + every permission, including returning from system
+  Settings or a key test), Androfall moves to Home by itself instead
+  of staying on Setup. Opening Setup later by hand is not fought.
+
+- **Understands and does the work, not just fixed commands:** the
+  goal stays until it is done and visible — "open Settings, then
+  show me this phone's app information" no longer ends after opening
+  Settings. The agent infers what you mean (synonyms, your wording),
+  searches Settings/menus first (search box + type the thing),
+  navigates multi-step (up to 30 steps, screenshot + element tree),
+  backtracks when a path is wrong instead of repeating or giving up,
+  retries once on brain/parse failures, follows on-screen context
+  ("like this" in a game/photo), narrates short status beside the
+  pointer, and asks only if truly stuck after searching.
+- **Continuous actions:** "continue scrolling unless I say stop"
+  (also keep scrolling / scroll continuously / keep swiping up…)
+  keeps scrolling at a natural pace while listening stays live —
+  "stop" ends it instantly (listening stays on), a new command or
+  tapping the cursor also ends it; 10-minute safety limit. Status
+  beside the pointer shows "Scrolling… say stop".
+- **Explore / training mode, safely:** say "understand this app" and
+  Androfall clicks through it one by one learning the screens,
+  remembering a local app map (screens/buttons per app) for later
+  tasks. Exploring is read-only: it never taps uninstall, delete,
+  pay, transfer, send, confirm or other risky buttons, never types
+  or long-presses — risky taps are blocked outright while exploring.
+  Everywhere else, a risky tap still needs your spoken "yes" first.
+- **High-craft transitions + premium polish** (transition list from
+  the video "10 High Craft Transitions AI Won't Do Unless You Ask"):
+  toggle squash on Setup manual-step toggles; hold-to-confirm for
+  removing an API key (release cancels); magnetic lean + haptics on
+  the big Home button and primary buttons; tap-pill glide on the
+  bottom nav and the model picker's All/Vision/Text selector;
+  skeleton handoff while a key is checked, rows landing in its
+  place; Test+add API button morphs into staged progress (real
+  providers-tried %) then a result button; API "•••" menu grows from
+  its tapped origin; model search icon expands into a search field;
+  liquid fill rises inside the Home drop on press/while listening.
+  Velocity tilt is not used — Androfall has no slider. Consistent
+  spacing/typography, soft card shadows, springy animations,
+  haptics on key taps, minimal text throughout.
+
+- **Command queue + executing indicator:** give commands one after
+  another — they execute in order, not one-and-done. A simple bottom
+  indicator (Freefall-style dot) shows "Executing: …" and what's
+  queued next; finished commands disappear. The mic stays live while
+  executing, so you can queue more or stop it. Stop synonyms work:
+  stop, not anymore, enough, that's enough, no more, cancel… — not
+  only exact "stop". A continuous task keeps executing while the
+  indicator shows it; queued commands run after it stops.
+
+- **Guide/show mode + live correction + takeover** (Android
+  equivalents of Skydive/Freefall ideas, applied where they fit):
+  "show me where…" / "guide me…" draws a circle + arrow + label over
+  the target and explains — it never clicks, you tap yourself.
+  Corrections queue live mid-task; touching the screen yourself
+  pauses the agent (your input wins); stop synonyms stop instantly;
+  say "cursor faster/slower" to adjust cursor speed. Planner replies
+  stream line-by-line (Gemini + OpenAI-compatible providers): each
+  action executes as soon as its JSON line completes, through the
+  same safety gate, instead of waiting for the full reply. Sources:
+  upstream Freefall (github.com/walidboulanouar/freefall) and
+  Skydive's guide/overlay approach, re-implemented for Android.
+- **Hands-free & accessibility:** Setup card with steady-pointer
+  (tremor-friendly longer pauses, drift never cancels), spoken
+  status option, high-contrast labels; reduced motion follows the
+  phone's system setting. Custom shortcut phrases save a whole
+  repeated workflow behind one short phrase. Privacy exclude list:
+  named apps are never read or sent to any provider. Learned app
+  maps from explore mode speed up later navigation. Cheap/free
+  model options come from your own free keys (see Model page).
 
 ## What's new in 0.0.14 (fixed build)
 

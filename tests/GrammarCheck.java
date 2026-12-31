@@ -43,7 +43,8 @@ public class GrammarCheck {
                 new AppMatcher.App("Camera", "com.android.camera", "Main"),
                 new AppMatcher.App("Files", "com.android.documentsui", "Main"),
                 new AppMatcher.App("Gmail", "com.google.android.gm", "Main"),
-                new AppMatcher.App("Drive", "com.google.android.apps.docs", "Main"));
+                new AppMatcher.App("Drive", "com.google.android.apps.docs", "Main"),
+                new AppMatcher.App("Photos", "com.google.android.apps.photos", "Main"));
 
         // Master's log phrases: real commands act, noise is ignored.
         kind("open facebook", CommandFilter.Kind.OPEN_APP);
@@ -80,6 +81,38 @@ public class GrammarCheck {
         kind("klockton house", CommandFilter.Kind.IGNORE);
         kind("play the pretenders", CommandFilter.Kind.PLAY_MUSIC);
         kind("scroll down", CommandFilter.Kind.SCROLL_DOWN);
+        // 0.0.15: full sentence first. "open <app>" instant only when
+        // that is the whole utterance; a content sentence routes to
+        // the screen agent, never to an app named inside it.
+        kind("open photos", CommandFilter.Kind.OPEN_APP);
+        kind("open the photos", CommandFilter.Kind.OPEN_APP);
+        kind("open the fourth photo in the december twenty three",
+                CommandFilter.Kind.GEMINI);
+        kind("open the fourth photo", CommandFilter.Kind.GEMINI);
+        kind("open photo in gallery", CommandFilter.Kind.GEMINI);
+        kind("open the first video", CommandFilter.Kind.GEMINI);
+        kind("open facebook and tap the first post",
+                CommandFilter.Kind.GEMINI);
+        kind("go to the home screen and open facebook",
+                CommandFilter.Kind.GEMINI);
+        check("fourth photo never OPEN_APP",
+                CommandFilter.classify(
+                        "open the fourth photo in the december twenty three")
+                        .kind != CommandFilter.Kind.OPEN_APP);
+        // Adaptive endpointing: unfinished sentences wait longer.
+        check("incomplete: in the",
+                CommandFilter.looksIncomplete(
+                        "open the fourth photo in the"));
+        check("incomplete: december",
+                CommandFilter.looksIncomplete(
+                        "open the fourth photo in the december"));
+        check("incomplete: twenty three tail",
+                CommandFilter.looksIncomplete(
+                        "open the fourth photo in the december twenty"));
+        check("complete: open photos",
+                !CommandFilter.looksIncomplete("open photos"));
+        check("complete: home screen",
+                !CommandFilter.looksIncomplete("go to the home screen"));
         kind("stop listening", CommandFilter.Kind.STOP_LISTENING);
 
         // App matching: exact, alias, accent mishears confident;
@@ -101,6 +134,39 @@ public class GrammarCheck {
         check("grammar has open clash of clans",
                 phrases.contains("open clash of clans"));
         check("grammar has open face book", phrases.contains("open face book"));
+
+        // Continuous actions: keep going until stop.
+        kind("continue scrolling unless I say stop",
+                CommandFilter.Kind.CONTINUOUS_SCROLL);
+        kind("keep scrolling", CommandFilter.Kind.CONTINUOUS_SCROLL);
+        kind("continue scrolling down",
+                CommandFilter.Kind.CONTINUOUS_SCROLL);
+        kind("keep scrolling up", CommandFilter.Kind.CONTINUOUS_SCROLL);
+        kind("scroll continuously", CommandFilter.Kind.CONTINUOUS_SCROLL);
+        kind("scroll until I say stop",
+                CommandFilter.Kind.CONTINUOUS_SCROLL);
+        kind("keep swiping up", CommandFilter.Kind.CONTINUOUS_SCROLL);
+        check("continuous dir up", CommandFilter.classify(
+                "keep scrolling up").argument.equals("up"));
+        check("continuous dir down", CommandFilter.classify(
+                "continue scrolling down unless I say stop")
+                .argument.equals("down"));
+        check("continuous swipe up = scroll down",
+                CommandFilter.classify("keep swiping up")
+                        .argument.equals("down"));
+        kind("stop", CommandFilter.Kind.STOP_ACTION);
+        kind("stop scrolling", CommandFilter.Kind.STOP_ACTION);
+        kind("scroll down", CommandFilter.Kind.SCROLL_DOWN);
+        // Multi-step goal must not be one-and-done.
+        kind("open settings then show me this phone app information",
+                CommandFilter.Kind.GEMINI);
+
+        kind("not anymore", CommandFilter.Kind.STOP_ACTION);
+        kind("enough", CommandFilter.Kind.STOP_ACTION);
+        kind("that's enough", CommandFilter.Kind.STOP_ACTION);
+        kind("no more", CommandFilter.Kind.STOP_ACTION);
+        kind("understand this app", CommandFilter.Kind.GEMINI);
+        kind("learn this app", CommandFilter.Kind.GEMINI);
 
         System.out.println(passed + "/" + (passed + failed) + " grammar checks pass");
         if (failed > 0) System.exit(1);

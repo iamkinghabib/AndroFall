@@ -333,19 +333,125 @@ public final class Ui {
         }
     }
 
-    /** Press feedback: quick scale-down, spring back. 120 Hz friendly. */
+    /**
+     * 3. Magnetic button + press feedback: the button leans toward
+     * the finger (translation follows touch offset from centre),
+     * squashes a touch, haptic tick; springs back on release.
+     */
+    /** Respect system reduced-motion (animator duration scale 0). */
+    public static boolean reducedMotion(Context c) {
+        try {
+            return android.provider.Settings.Global.getFloat(
+                    c.getContentResolver(),
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f) == 0f;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Guide/show overlay: circle + arrow + label drawn where he
+     * should look/tap himself. Never clicks. Fades out by itself.
+     */
+    public static class GuideView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float gx = -1, gy = -1;
+        private String text = "";
+        private long shownAt = 0;
+
+        public GuideView(Context c) {
+            super(c);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+        }
+
+        public void show(float x, float y, String label) {
+            gx = x;
+            gy = y;
+            text = label == null ? "" : label;
+            shownAt = System.currentTimeMillis();
+            setVisibility(VISIBLE);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (gx < 0) return;
+            long age = System.currentTimeMillis() - shownAt;
+            if (age > 6000) {
+                setVisibility(GONE);
+                gx = -1;
+                return;
+            }
+            float fade = age > 4800 ? 1f - (age - 4800) / 1200f : 1f;
+            double t = System.currentTimeMillis() / 1000.0;
+            float r = dp(getContext(), 42)
+                    * (1f + 0.08f * (float) Math.sin(t * 4));
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(getContext(), 4));
+            paint.setColor(ACCENT);
+            paint.setAlpha((int) (235 * fade));
+            paint.setShadowLayer(dp(getContext(), 10), 0, 0,
+                    Color.argb(140, 91, 108, 255));
+            canvas.drawCircle(gx, gy, r, paint);
+            paint.clearShadowLayer();
+            // Arrow from upper-left into the circle.
+            float ax = gx - r * 1.9f, ay = gy - r * 1.9f;
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            canvas.drawLine(ax, ay, gx - r * 0.72f, gy - r * 0.72f, paint);
+            Path head = new Path();
+            head.moveTo(gx - r * 0.55f, gy - r * 0.55f);
+            head.lineTo(gx - r * 1.05f, gy - r * 0.62f);
+            head.lineTo(gx - r * 0.62f, gy - r * 1.05f);
+            head.close();
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawPath(head, paint);
+            if (!text.isEmpty()) {
+                paint.setTextSize(dp(getContext(), 16));
+                paint.setTypeface(font(true));
+                float tw = paint.measureText(text);
+                float bx = Math.max(dp(getContext(), 12),
+                        Math.min(gx - tw / 2,
+                                getWidth() - tw - dp(getContext(), 36)));
+                float by = Math.max(dp(getContext(), 44), gy - r - dp(getContext(), 54));
+                paint.setColor(Color.argb((int) (242 * fade), 255, 255, 255));
+                canvas.drawRoundRect(new RectF(bx - dp(getContext(), 12),
+                        by - dp(getContext(), 24),
+                        bx + tw + dp(getContext(), 12),
+                        by + dp(getContext(), 12)),
+                        dp(getContext(), 16), dp(getContext(), 16), paint);
+                paint.setColor(Color.argb((int) (255 * fade), 21, 23, 28));
+                canvas.drawText(text, bx, by, paint);
+            }
+            postInvalidateDelayed(33);
+        }
+    }
+
     public static void pressable(final View v) {
         v.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View view, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                    view.animate().scaleX(0.96f).scaleY(0.96f)
+                int a = e.getActionMasked();
+                if (reducedMotion(view.getContext())) {
+                    if (a == MotionEvent.ACTION_DOWN) Craft.haptic(view);
+                    return false;
+                }
+                if (a == MotionEvent.ACTION_DOWN
+                        || a == MotionEvent.ACTION_MOVE) {
+                    if (a == MotionEvent.ACTION_DOWN) Craft.haptic(view);
+                    float dx = (e.getX() - view.getWidth() / 2f) * 0.06f;
+                    float dy = (e.getY() - view.getHeight() / 2f) * 0.06f;
+                    float max = dp(view.getContext(), 7);
+                    dx = Math.max(-max, Math.min(max, dx));
+                    dy = Math.max(-max, Math.min(max, dy));
+                    view.animate().scaleX(0.965f).scaleY(0.965f)
+                            .translationX(dx).translationY(dy)
                             .setDuration(90).start();
-                } else if (e.getAction() == MotionEvent.ACTION_UP
-                        || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                } else if (a == MotionEvent.ACTION_UP
+                        || a == MotionEvent.ACTION_CANCEL) {
                     view.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(220)
-                            .setInterpolator(new OvershootInterpolator(2f))
+                            .translationX(0f).translationY(0f)
+                            .setDuration(280)
+                            .setInterpolator(new OvershootInterpolator(2.2f))
                             .start();
                 }
                 return false; // clicks still fire
@@ -617,6 +723,9 @@ public final class Ui {
     public static class BigDropButton extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean listening = false;
+        // 10. Liquid fill: press fills the drop like liquid rising.
+        private float liquid = 0f;
+        private ValueAnimator liquidAnim;
 
         public BigDropButton(Context c) {
             super(c);
@@ -634,6 +743,31 @@ public final class Ui {
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             invalidate();
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) animateLiquid(1f);
+            else if (a == MotionEvent.ACTION_UP
+                    || a == MotionEvent.ACTION_CANCEL) animateLiquid(0f);
+            return super.onTouchEvent(e);
+        }
+
+        private void animateLiquid(float target) {
+            if (liquidAnim != null) liquidAnim.cancel();
+            liquidAnim = ValueAnimator.ofFloat(liquid, target);
+            liquidAnim.setDuration(target > liquid ? 650 : 450);
+            liquidAnim.setInterpolator(
+                    new android.view.animation.DecelerateInterpolator(1.4f));
+            liquidAnim.addUpdateListener(
+                    new ValueAnimator.AnimatorUpdateListener() {
+                @Override public void onAnimationUpdate(ValueAnimator a) {
+                    liquid = (Float) a.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            liquidAnim.start();
         }
 
         @Override
@@ -673,6 +807,39 @@ public final class Ui {
             canvas.drawCircle(cx, cy, r, paint);
             paint.setShader(null);
             paint.clearShadowLayer();
+            // Liquid rising inside the circle while pressed/listening:
+            // wavy surface, gradient fill, clipped to the circle.
+            float fillLevel = listening
+                    ? Math.max(liquid, 0.55f
+                            + 0.06f * (float) Math.sin(t * 2 * Math.PI / 2.4))
+                    : liquid;
+            if (fillLevel > 0.01f) {
+                canvas.save();
+                Path clip = new Path();
+                clip.addCircle(cx, cy, r * 0.985f, Path.Direction.CW);
+                canvas.clipPath(clip);
+                float surfaceY = cy + r - fillLevel * 2f * r;
+                Path wave = new Path();
+                wave.moveTo(cx - r, surfaceY);
+                for (float x = -r; x <= r; x += r / 12f) {
+                    float y = surfaceY + (float) Math.sin(
+                            (x / r) * 3.2 + t * 5.0) * r * 0.035f;
+                    wave.lineTo(cx + x, y);
+                }
+                wave.lineTo(cx + r, cy + r);
+                wave.lineTo(cx - r, cy + r);
+                wave.close();
+                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(new LinearGradient(cx, surfaceY, cx, cy + r,
+                        new int[]{Color.argb(150, 56, 189, 248),
+                                Color.argb(190, 91, 108, 255),
+                                Color.argb(210, 139, 92, 246)},
+                        null, Shader.TileMode.CLAMP));
+                canvas.drawPath(wave, paint);
+                paint.setShader(null);
+                canvas.restore();
+                if (listening || liquid > 0.01f) postInvalidateDelayed(33);
+            }
             // Master's confirmed drop logo inside the circle, at
             // ~58% of the circle diameter with breathing room
             // around it (Master: full-size was "so huge").

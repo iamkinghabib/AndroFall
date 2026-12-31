@@ -54,7 +54,10 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private Ui.CheckView checkKey, checkAccess, checkOverlay, checkMic, checkNotif;
     private Ui.CheckView checkBattery, checkAutostart;
     private TextView btnAccess, btnOverlay, btnMic, btnNotif;
-    private TextView btnBattery, btnAutostart, btnTestKey;
+    private TextView btnBattery, btnAutostart;
+    private Craft.ProgressButton btnTestKey;
+    private Craft.Skeleton apiSkeleton;
+    private Craft.SquashToggle toggleBattery, toggleAutostart;
     private Ui.CheckView checkSetupKey;
     private TextView btnSetupKey, setupKeySub, btnStartNoKey;
     private boolean testingKey = false;
@@ -63,12 +66,18 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private final Runnable autoTestKey = new Runnable() {
         @Override
         public void run() {
-            testKey(false);
+            addApi(false);
         }
     };
     private TextView startButton;
     private TextView startHint;
     private TextView stopButton;
+    private TextView bankButton;
+    private LinearLayout apiList;
+    private EditText baseUrlField;
+    private String apiListSig = "";
+    /** Last known setup-complete state; null until first refresh. */
+    private Boolean setupCompleteState = null;
     private TextView logView;
 
     @Override
@@ -269,6 +278,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         row.addView(name, nameLp);
         addFull(head, row);
         TextView t = Ui.text(this, title, 30, Ui.TEXT, Ui.font(true));
+        t.setLetterSpacing(-0.015f);
         Ui.margins(t, 0, Ui.dp(this, 20), 0, 0);
         addFull(head, t);
         if (sub != null && !sub.isEmpty()) {
@@ -361,6 +371,28 @@ public class MainActivity extends Activity implements LogBook.Listener {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
+        // Pause for banking: one tap stops cursor + listening and
+        // turns Androfall's Accessibility off, so a banking app that
+        // blocks while accessibility is active can open. Resume is
+        // Start -> Setup -> Accessibility on again.
+        bankButton = Ui.text(this, "Pause for banking", 15, Ui.TEXT_2,
+                Ui.fontMedium());
+        bankButton.setGravity(Gravity.CENTER);
+        bankButton.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
+        bankButton.setBackground(Ui.ripple(
+                Ui.rounded(Ui.CARD, Ui.STROKE, 16, this), 0x22FFFFFF));
+        Ui.pressable(bankButton);
+        Ui.margins(bankButton, 0, Ui.dp(this, 12), 0, 0);
+        bankButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pauseForBanking();
+            }
+        });
+        page.addView(bankButton, Ui.lp(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
         return pageScroll(page, false);
     }
 
@@ -372,7 +404,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         Ui.margins(permWrap, 0, Ui.dp(this, 14), 0, 0);
         addFull(permWrap, permissionsCard());
         addFull(page, permWrap);
-        btnStartNoKey = Ui.text(this, "Start without Gemini key (local commands)",
+        btnStartNoKey = Ui.text(this, "Start without API key (local commands)",
                 15, Ui.ACCENT, Ui.fontMedium());
         btnStartNoKey.setGravity(Gravity.CENTER);
         btnStartNoKey.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
@@ -384,7 +416,146 @@ public class MainActivity extends Activity implements LogBook.Listener {
             @Override public void onClick(View v) { startWithoutKey(); }
         });
         addFull(page, btnStartNoKey);
+        LinearLayout a11yWrap = Ui.col(this);
+        Ui.margins(a11yWrap, 0, Ui.dp(this, 14), 0, 0);
+        addFull(a11yWrap, accessibilityCard());
+        addFull(page, a11yWrap);
         return pageScroll(page);
+    }
+
+    /**
+     * For disabled / hands-free users + own-work automation:
+     * assistive tolerance, spoken status, high contrast, custom
+     * shortcut phrases, privacy exclude list. Reduced motion follows
+     * the system setting automatically.
+     */
+    private LinearLayout accessibilityCard() {
+        LinearLayout c = card();
+        addFull(c, Ui.text(this, "Hands-free & accessibility", 16,
+                Ui.TEXT, Ui.fontMedium()));
+        TextView help = Ui.text(this,
+                "Voice-only start/stop, steadier pointer, spoken status. "
+                        + "Reduced motion follows your phone setting.",
+                13, Ui.TEXT_2, Ui.font(false));
+        help.setLineSpacing(Ui.dp(this, 3), 1f);
+        Ui.margins(help, 0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+        addFull(c, help);
+        addFull(c, toggleRow("Steady pointer (tremor-friendly)",
+                "Longer pauses, slower continuous actions — drift "
+                        + "never cancels your command.",
+                "assistive_tolerance"));
+        addFull(c, toggleRow("Speak status aloud",
+                "Queued / guide status spoken, not only shown.",
+                "speak_status"));
+        addFull(c, toggleRow("High contrast labels",
+                "Stronger label contrast beside the pointer.",
+                "high_contrast"));
+
+        TextView scLabel = Ui.text(this, "SHORTCUT PHRASE = WORKFLOW",
+                11, Ui.TEXT_3, Ui.font(true));
+        scLabel.setLetterSpacing(0.12f);
+        Ui.margins(scLabel, 0, Ui.dp(this, 16), 0, Ui.dp(this, 6));
+        addFull(c, scLabel);
+        final EditText phrase = field("Short phrase, e.g. morning routine");
+        addFull(c, phrase);
+        final EditText workflow = field(
+                "Workflow, e.g. open Gmail then show unread mail");
+        Ui.margins(workflow, 0, Ui.dp(this, 8), 0, 0);
+        addFull(c, workflow);
+        final TextView scList = Ui.text(this, shortcutListText(), 13,
+                Ui.TEXT_2, Ui.font(false));
+        TextView addSc = actionButton("Save shortcut");
+        Ui.margins(addSc, 0, Ui.dp(this, 10), 0, 0);
+        addSc.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String p = phrase.getText().toString().trim();
+                String w = workflow.getText().toString().trim();
+                if (p.isEmpty() || w.isEmpty()) {
+                    toast("Type a phrase and its workflow.");
+                    return;
+                }
+                Store.addShortcut(MainActivity.this, p, w);
+                phrase.setText("");
+                workflow.setText("");
+                scList.setText(shortcutListText());
+                toast("Shortcut saved — just say \"" + p + "\".");
+            }
+        });
+        addFull(c, addSc);
+        Ui.margins(scList, 0, Ui.dp(this, 8), 0, 0);
+        addFull(c, scList);
+
+        TextView exLabel = Ui.text(this, "PRIVACY — NEVER LOOK AT THESE APPS",
+                11, Ui.TEXT_3, Ui.font(true));
+        exLabel.setLetterSpacing(0.12f);
+        Ui.margins(exLabel, 0, Ui.dp(this, 16), 0, Ui.dp(this, 6));
+        addFull(c, exLabel);
+        final EditText excluded = field(
+                "App package fragments, comma separated, e.g. bank, hsbc");
+        excluded.setText(Store.excludedApps(this));
+        addFull(c, excluded);
+        TextView saveEx = actionButton("Save exclude list");
+        Ui.margins(saveEx, 0, Ui.dp(this, 10), 0, 0);
+        saveEx.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Store.setExcludedApps(MainActivity.this,
+                        excluded.getText().toString());
+                toast("Exclude list saved. Those apps are never read.");
+            }
+        });
+        addFull(c, saveEx);
+        return c;
+    }
+
+    private String shortcutListText() {
+        java.util.Map<String, String> map = Store.shortcuts(this);
+        if (map.isEmpty()) return "No shortcuts yet.";
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : map.entrySet()) {
+            if (sb.length() > 0) sb.append("\n");
+            sb.append("“").append(e.getKey()).append("” → ")
+                    .append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private EditText field(String hint) {
+        EditText f = new EditText(this);
+        f.setHint(hint);
+        f.setHintTextColor(Ui.TEXT_3);
+        f.setTextColor(Ui.TEXT);
+        f.setTextSize(14);
+        f.setTypeface(Ui.font(false));
+        f.setSingleLine(true);
+        f.setBackground(Ui.rounded(Ui.BG, Ui.STROKE, 14, this));
+        f.setPadding(Ui.dp(this, 16), Ui.dp(this, 12),
+                Ui.dp(this, 16), Ui.dp(this, 12));
+        return f;
+    }
+
+    private LinearLayout toggleRow(String title, String sub,
+                                   final String prefKey) {
+        LinearLayout row = Ui.row(this);
+        row.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
+        LinearLayout texts = Ui.col(this);
+        addFull(texts, Ui.text(this, title, 15, Ui.TEXT,
+                Ui.fontMedium()));
+        TextView s = Ui.text(this, sub, 13, Ui.TEXT_2, Ui.font(false));
+        s.setLineSpacing(Ui.dp(this, 3), 1f);
+        Ui.margins(s, 0, Ui.dp(this, 2), Ui.dp(this, 10), 0);
+        addFull(texts, s);
+        row.addView(texts, Ui.lp(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        final Craft.SquashToggle toggle = new Craft.SquashToggle(this);
+        toggle.setOn(Store.prefBool(this, prefKey, false), false);
+        toggle.setOnToggle(new Runnable() {
+            @Override public void run() {
+                Store.setPrefBool(MainActivity.this, prefKey,
+                        toggle.isOn());
+            }
+        });
+        row.addView(toggle, Ui.lp(Ui.dp(this, 52), Ui.dp(this, 30)));
+        return row;
     }
 
     /** Gemini key is step one of fresh setup, not a hidden extra. */
@@ -397,8 +568,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
         row.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
         row.addView(checkSetupKey, Ui.lp(Ui.dp(this, 24), Ui.dp(this, 24)));
         LinearLayout texts = Ui.col(this);
-        addFull(texts, Ui.text(this, "Gemini API key", 16, Ui.TEXT, Ui.fontMedium()));
-        setupKeySub = Ui.text(this, "Paste your free key, test it, pick a model.",
+        addFull(texts, Ui.text(this, "API key", 16, Ui.TEXT, Ui.fontMedium()));
+        setupKeySub = Ui.text(this, "Paste any API key — Androfall detects it.",
                 13, Ui.TEXT_2, Ui.font(false));
         setupKeySub.setLineSpacing(Ui.dp(this, 3), 1f);
         Ui.margins(setupKeySub, 0, Ui.dp(this, 3), Ui.dp(this, 10), 0);
@@ -525,9 +696,17 @@ public class MainActivity extends Activity implements LogBook.Listener {
                         "https://github.com/nawalmnit/SkyPilot"},
                 {"Vosk", "On-device speech recognition (Apache-2.0)",
                         "https://alphacephei.com/vosk/"},
-                {"Google Gemini", "The planning brain + speech-to-text "
-                        + "verification (your own free API key)",
+                {"Google Gemini", "Planning brain + speech-to-text "
+                        + "verification (your own API key)",
                         "https://aistudio.google.com"},
+                {"OpenAI", "ChatGPT API brain (your own API key)",
+                        "https://platform.openai.com"},
+                {"Anthropic Claude", "Claude API brain (your own API key)",
+                        "https://console.anthropic.com"},
+                {"DeepSeek · OpenRouter · Groq · Mistral · xAI Grok · "
+                        + "Together · Qwen · Kimi",
+                        "More API brains, auto-detected from your key",
+                        "https://openrouter.ai"},
         };
         for (int i = 0; i < rows.length; i++) {
             if (i > 0) credits.addView(divider());
@@ -546,7 +725,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         addFull(about, Ui.text(this, "Androfall " + version, 16, Ui.TEXT,
                 Ui.font(true)));
         TextView aboutBody = Ui.text(this,
-                "Open source (MIT). Not affiliated with OpenAI or Skydive.",
+                "Open source (MIT). Not affiliated with OpenAI, Anthropic, Google, or Skydive.",
                 14, Ui.TEXT_2, Ui.font(false));
         aboutBody.setLineSpacing(Ui.dp(this, 3), 1f);
         Ui.margins(aboutBody, 0, Ui.dp(this, 8), 0, 0);
@@ -648,10 +827,23 @@ public class MainActivity extends Activity implements LogBook.Listener {
         float slot = (width - Ui.dp(this, 16)) / 5f;
         float x = Ui.dp(this, 8) + slot * index + (slot - Ui.dp(this, 58)) / 2f;
         if (animate) {
+            // 4. Tap pill glide: pill springs to the tapped tab,
+            // stretching mid-flight, settling with a soft overshoot.
+            Craft.haptic(navIndicator);
             navIndicator.animate().translationX(x)
-                    .setDuration(320)
+                    .scaleX(1.35f)
+                    .setDuration(300)
                     .setInterpolator(new android.view.animation
-                            .DecelerateInterpolator(1.6f))
+                            .DecelerateInterpolator(1.8f))
+                    .withEndAction(new Runnable() {
+                        @Override public void run() {
+                            navIndicator.animate().scaleX(1f)
+                                    .setDuration(240)
+                                    .setInterpolator(new android.view.animation
+                                            .OvershootInterpolator(2.4f))
+                                    .start();
+                        }
+                    })
                     .start();
         } else {
             navIndicator.setTranslationX(x);
@@ -738,6 +930,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         LinearLayout c = Ui.col(this);
         c.setBackground(Ui.rounded(Ui.CARD, Ui.STROKE, 24, this));
         c.setPadding(Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20));
+        c.setElevation(Ui.dp(this, 6)); // soft shadow, premium depth
         return c;
     }
 
@@ -747,7 +940,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
         LinearLayout keyHead = Ui.row(this);
         checkKey = new Ui.CheckView(this);
         keyHead.addView(checkKey, Ui.lp(Ui.dp(this, 24), Ui.dp(this, 24)));
-        TextView keyTitle = Ui.text(this, "Gemini API key", 16, Ui.TEXT, Ui.fontMedium());
+        TextView keyTitle = Ui.text(this, "Saved APIs", 16, Ui.TEXT,
+                Ui.fontMedium());
         LinearLayout.LayoutParams keyTitleLp = Ui.lp(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         keyTitleLp.setMargins(Ui.dp(this, 12), 0, 0, 0);
@@ -755,53 +949,97 @@ public class MainActivity extends Activity implements LogBook.Listener {
         addFull(c, keyHead);
 
         TextView keyHelp = Ui.text(this,
-                "Free from Google AI Studio (aistudio.google.com → Get API key). "
-                        + "Stored only on this phone, sent only to Google.",
+                "Working APIs only, best first. If one stops working, "
+                        + "another takes over by itself. Speech check "
+                        + "stays Gemini/on-device.",
                 13, Ui.TEXT_2, Ui.font(false));
         keyHelp.setLineSpacing(Ui.dp(this, 3), 1f);
         Ui.margins(keyHelp, Ui.dp(this, 36), Ui.dp(this, 6), 0, 0);
         addFull(c, keyHelp);
 
+        // 5. Skeleton handoff: shimmer rows in the API rows' layout
+        // while a key is being checked, then real rows take their place.
+        apiSkeleton = new Craft.Skeleton(this, 2);
+        apiSkeleton.setVisibility(View.GONE);
+        LinearLayout.LayoutParams skLp = Ui.lp(
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 112));
+        skLp.setMargins(Ui.dp(this, 36), Ui.dp(this, 10), 0, 0);
+        c.addView(apiSkeleton, skLp);
+        apiList = Ui.col(this);
+        Ui.margins(apiList, Ui.dp(this, 36), Ui.dp(this, 10), 0, 0);
+        addFull(c, apiList);
+
+        // Add an API: paste any key, Androfall scans + detects it.
+        TextView addLabel = Ui.text(this, "ADD API KEY", 11, Ui.TEXT_3,
+                Ui.font(true));
+        addLabel.setLetterSpacing(0.12f);
+        Ui.margins(addLabel, Ui.dp(this, 36), Ui.dp(this, 18), 0, 0);
+        addFull(c, addLabel);
+        TextView addHelp = Ui.text(this,
+                "Paste a Gemini, OpenAI, Claude, DeepSeek, OpenRouter, "
+                        + "Groq, Mistral, Grok, Together, Qwen or Kimi key. "
+                        + "It is tested first — models show only after it "
+                        + "works, only what your key unlocks.",
+                13, Ui.TEXT_2, Ui.font(false));
+        addHelp.setLineSpacing(Ui.dp(this, 3), 1f);
+        Ui.margins(addHelp, Ui.dp(this, 36), Ui.dp(this, 6), 0, 0);
+        addFull(c, addHelp);
+
         keyField = new EditText(this);
-        keyField.setHint("Paste your key");
+        keyField.setHint("Paste API key");
         keyField.setHintTextColor(Ui.TEXT_3);
         keyField.setTextColor(Ui.TEXT);
         keyField.setTextSize(15);
         keyField.setTypeface(Ui.font(false));
         keyField.setSingleLine(true);
-        keyField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         keyField.setBackground(Ui.rounded(Ui.BG, Ui.STROKE, 14, this));
-        keyField.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14));
-        keyField.setText(Store.apiKey(this));
-        LinearLayout.LayoutParams keyLp = Ui.lp(LinearLayout.LayoutParams.MATCH_PARENT,
+        keyField.setPadding(Ui.dp(this, 16), Ui.dp(this, 14),
+                Ui.dp(this, 16), Ui.dp(this, 14));
+        LinearLayout.LayoutParams keyLp = Ui.lp(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         keyLp.setMargins(Ui.dp(this, 36), Ui.dp(this, 12), 0, 0);
         c.addView(keyField, keyLp);
         keyField.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int n) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int n) { }
-
             @Override
             public void afterTextChanged(Editable s) {
-                Store.setApiKey(MainActivity.this, s.toString());
-                getSharedPreferences("freefall", MODE_PRIVATE).edit()
-                        .putBoolean("models_fetched", false).apply();
                 keyStatusOverride = null;
-                refresh();
-                // Auto-test on save (debounced, so pasting/typing does
-                // not fire a request per character).
                 ui.removeCallbacks(autoTestKey);
                 if (Store.cleanKey(s.toString()).length() >= 20) {
-                    ui.postDelayed(autoTestKey, 1000);
+                    ui.postDelayed(autoTestKey, 1200);
                 }
             }
         });
 
+        baseUrlField = new EditText(this);
+        baseUrlField.setHint("Custom base URL (optional, OpenAI-compatible)");
+        baseUrlField.setHintTextColor(Ui.TEXT_3);
+        baseUrlField.setTextColor(Ui.TEXT);
+        baseUrlField.setTextSize(14);
+        baseUrlField.setTypeface(Ui.font(false));
+        baseUrlField.setSingleLine(true);
+        baseUrlField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        baseUrlField.setBackground(Ui.rounded(Ui.BG, Ui.STROKE, 14, this));
+        baseUrlField.setPadding(Ui.dp(this, 16), Ui.dp(this, 12),
+                Ui.dp(this, 16), Ui.dp(this, 12));
+        LinearLayout.LayoutParams baseLp = Ui.lp(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        baseLp.setMargins(Ui.dp(this, 36), Ui.dp(this, 10), 0, 0);
+        c.addView(baseUrlField, baseLp);
+
         keyStatus = Ui.text(this, "", 13, Ui.GREEN, Ui.fontMedium());
+        keyStatus.setLineSpacing(Ui.dp(this, 3), 1f);
         Ui.margins(keyStatus, Ui.dp(this, 36), Ui.dp(this, 8), 0, 0);
         addFull(c, keyStatus);
 
-        btnTestKey = actionButton("Test key");
+        btnTestKey = new Craft.ProgressButton(this, "Test + add API");
+        Ui.pressable(btnTestKey);
         LinearLayout.LayoutParams testLp = Ui.lp(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -810,42 +1048,253 @@ public class MainActivity extends Activity implements LogBook.Listener {
         btnTestKey.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                testKey(true);
+                addApi(true);
             }
         });
         c.addView(btnTestKey);
 
-        // Model picker row — selection only, never typing.
+        // Get a free API key of your OWN from the official pages.
+        // Androfall never bundles or grabs other people's keys.
+        TextView freeLabel = Ui.text(this, "GET A FREE API KEY (YOUR OWN)",
+                11, Ui.TEXT_3, Ui.font(true));
+        freeLabel.setLetterSpacing(0.12f);
+        Ui.margins(freeLabel, Ui.dp(this, 36), Ui.dp(this, 18), 0, 0);
+        addFull(c, freeLabel);
+        TextView freeHelp = Ui.text(this,
+                "Tap one, create your own free key there, paste it above. "
+                        + "Keys must be your own — shared/leaked keys are "
+                        + "never used.",
+                13, Ui.TEXT_2, Ui.font(false));
+        freeHelp.setLineSpacing(Ui.dp(this, 3), 1f);
+        Ui.margins(freeHelp, Ui.dp(this, 36), Ui.dp(this, 6), 0, 0);
+        addFull(c, freeHelp);
+        String[][] freeLinks = {
+                {"Google Gemini — AI Studio", "https://aistudio.google.com/apikey"},
+                {"Groq — free key", "https://console.groq.com/keys"},
+                {"OpenRouter — free models", "https://openrouter.ai/settings/keys"},
+                {"Mistral — free tier", "https://console.mistral.ai/api-keys"},
+                {"DeepSeek — API keys", "https://platform.deepseek.com/api_keys"},
+        };
+        for (final String[] link : freeLinks) {
+            TextView row = Ui.text(this, link[0] + "  ›", 14, Ui.ACCENT,
+                    Ui.fontMedium());
+            row.setPadding(0, Ui.dp(this, 9), 0, Ui.dp(this, 9));
+            Ui.margins(row, Ui.dp(this, 36), 0, 0, 0);
+            Ui.pressable(row);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse(link[1])));
+                    } catch (Exception e) {
+                        toast("Could not open " + link[1]);
+                    }
+                }
+            });
+            addFull(c, row);
+        }
+
         View divider = new View(this);
         divider.setBackgroundColor(Ui.STROKE);
-        LinearLayout.LayoutParams divLp = Ui.lp(LinearLayout.LayoutParams.MATCH_PARENT, 1);
+        LinearLayout.LayoutParams divLp = Ui.lp(
+                LinearLayout.LayoutParams.MATCH_PARENT, 1);
         divLp.setMargins(Ui.dp(this, 36), Ui.dp(this, 16), 0, Ui.dp(this, 16));
         c.addView(divider, divLp);
 
         LinearLayout modelRow = Ui.row(this);
         modelRow.setPadding(Ui.dp(this, 36), Ui.dp(this, 4), 0, Ui.dp(this, 4));
-        modelRow.setBackground(Ui.ripple(Ui.rounded(0x00000000, 0, 14, this), 0x22FFFFFF));
+        modelRow.setBackground(Ui.ripple(
+                Ui.rounded(0x00000000, 0, 14, this), 0x22FFFFFF));
         LinearLayout modelTexts = Ui.col(this);
-        TextView modelLabel = Ui.text(this, "MODEL", 11, Ui.TEXT_3, Ui.font(true));
+        TextView modelLabel = Ui.text(this, "ACTIVE API + MODEL", 11,
+                Ui.TEXT_3, Ui.font(true));
         modelLabel.setLetterSpacing(0.12f);
-        modelName = Ui.text(this, Store.modelDisplay(this), 17, Ui.TEXT, Ui.fontMedium());
+        modelName = Ui.text(this, "No API yet", 17, Ui.TEXT, Ui.fontMedium());
         Ui.margins(modelName, 0, Ui.dp(this, 3), 0, 0);
-        modelSub = Ui.text(this, "Tap to choose", 13, Ui.TEXT_2, Ui.font(false));
+        modelSub = Ui.text(this, "Add a key above", 13, Ui.TEXT_2,
+                Ui.font(false));
         Ui.margins(modelSub, 0, Ui.dp(this, 2), 0, 0);
         addFull(modelTexts, modelLabel);
         addFull(modelTexts, modelName);
         addFull(modelTexts, modelSub);
-        modelRow.addView(modelTexts, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView chevron = Ui.text(this, "›", 26, Ui.TEXT_3, Ui.font(false));
-        modelRow.addView(chevron);
+        modelRow.addView(modelTexts, Ui.lp(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        modelRow.addView(Ui.text(this, "›", 26, Ui.TEXT_3, Ui.font(false)));
         modelRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showModelPicker();
+                Store.ApiEntry e = Store.activeEntry(MainActivity.this);
+                if (e != null && Store.entryModelsUnlocked(MainActivity.this, e)) {
+                    showModelPicker(e);
+                } else {
+                    toast("Add an API key first — models show after it works.");
+                }
             }
         });
         addFull(c, modelRow);
         return c;
+    }
+
+    /** Rebuild saved-API list: working only, ranked best first. */
+    private void rebuildApiList() {
+        if (apiList == null) return;
+        java.util.List<Store.ApiEntry> working =
+                Health.rankedWorkingEntries(this);
+        java.util.List<Store.ApiEntry> all = Store.apiEntries(this);
+        Store.ApiEntry active = Store.activeEntry(this);
+        StringBuilder sig = new StringBuilder();
+        for (Store.ApiEntry e : working) {
+            sig.append(e.id).append(e.provider).append(e.model)
+                    .append(active != null && e.id.equals(active.id))
+                    .append(Health.healthLabel(this, e)).append(';');
+        }
+        sig.append("all=").append(all.size());
+        if (sig.toString().equals(apiListSig)) return;
+        apiListSig = sig.toString();
+        apiList.removeAllViews();
+        if (working.isEmpty()) {
+            TextView none = Ui.text(this, all.isEmpty()
+                    ? "No API saved yet."
+                    : "No working API right now.",
+                    14, Ui.TEXT_2, Ui.font(false));
+            addFull(apiList, none);
+        }
+        for (final Store.ApiEntry e : working) {
+            boolean isActive = active != null && e.id.equals(active.id);
+            LinearLayout row = Ui.col(this);
+            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 12),
+                    Ui.dp(this, 14), Ui.dp(this, 12));
+            row.setBackground(Ui.rounded(isActive ? 0x335B6CFF : Ui.BG,
+                    isActive ? 0x665B6CFF : Ui.STROKE, 16, this));
+            Ui.margins(row, 0, 0, 0, Ui.dp(this, 8));
+            String key = Store.entryKey(this, e.id);
+            String masked = key.length() > 4
+                    ? "••••" + key.substring(key.length() - 4) : "••••";
+            addFull(row, Ui.text(this,
+                    Store.providerDisplay(e.provider)
+                            + (isActive ? "  ✓ active" : ""),
+                    16, isActive ? Ui.ACCENT : Ui.TEXT, Ui.fontMedium()));
+            TextView sub = Ui.text(this,
+                    (e.modelDisplay == null || e.modelDisplay.isEmpty()
+                            ? e.model : e.modelDisplay)
+                            + " · " + masked + " · "
+                            + Health.healthLabel(this, e) + " · "
+                            + (Store.visionCapable(e.provider, e.model)
+                                    ? "vision" : "text only"),
+                    13, Ui.TEXT_2, Ui.font(false));
+            sub.setLineSpacing(Ui.dp(this, 3), 1f);
+            Ui.margins(sub, 0, Ui.dp(this, 3), 0, 0);
+            addFull(row, sub);
+            // 7. Origin-aware menu: one ... button; the menu grows
+            // out of that exact spot. Remove inside is hold-to-confirm.
+            LinearLayout buttons = Ui.row(this);
+            buttons.setGravity(Gravity.END);
+            Ui.margins(buttons, 0, Ui.dp(this, 4), 0, 0);
+            final TextView dots = Ui.text(this, "•••", 18, Ui.TEXT_2,
+                    Ui.font(true));
+            dots.setGravity(Gravity.CENTER);
+            dots.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
+                    Ui.dp(this, 14), Ui.dp(this, 6));
+            dots.setBackground(Ui.ripple(
+                    Ui.rounded(0x335B6CFF, 0, 999, this), 0x33FFFFFF));
+            Ui.pressable(dots);
+            dots.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    showApiMenu(e, isActive, dots);
+                }
+            });
+            buttons.addView(dots);
+            addFull(row, buttons);
+            addFull(apiList, row);
+        }
+        if (all.size() > working.size()) {
+            TextView retestHidden = actionButton("Retest hidden APIs");
+            retestHidden.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    for (Store.ApiEntry e : Store.apiEntries(MainActivity.this)) {
+                        if (Health.entryDead(MainActivity.this, e)) {
+                            retestEntry(e, false);
+                        }
+                    }
+                }
+            });
+            addFull(apiList, retestHidden);
+        }
+    }
+
+
+    /** Menu that grows from the tapped ... button's origin. */
+    private void showApiMenu(final Store.ApiEntry e, boolean isActive,
+                             final View anchor) {
+        LinearLayout menu = Ui.col(this);
+        menu.setBackground(Ui.rounded(Ui.CARD_2, Ui.STROKE, 20, this));
+        menu.setPadding(Ui.dp(this, 10), Ui.dp(this, 10),
+                Ui.dp(this, 10), Ui.dp(this, 10));
+        menu.setElevation(Ui.dp(this, 12));
+        final android.widget.PopupWindow pop =
+                new android.widget.PopupWindow(menu,
+                        Ui.dp(this, 220),
+                        LinearLayout.LayoutParams.WRAP_CONTENT, true);
+        pop.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        pop.setOutsideTouchable(true);
+        String[][] items = isActive
+                ? new String[][]{{"Models", "models"}, {"Retest", "retest"}}
+                : new String[][]{{"Use this API", "use"},
+                        {"Models", "models"}, {"Retest", "retest"}};
+        for (final String[] item : items) {
+            TextView row = Ui.text(this, item[0], 15, Ui.TEXT,
+                    Ui.fontMedium());
+            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 11),
+                    Ui.dp(this, 14), Ui.dp(this, 11));
+            row.setBackground(Ui.ripple(
+                    Ui.rounded(0x00000000, 0, 14, this), 0x22FFFFFF));
+            Ui.pressable(row);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    pop.dismiss();
+                    if (item[1].equals("use")) {
+                        Store.setActiveEntry(MainActivity.this, e.id);
+                        apiListSig = "";
+                        refresh();
+                    } else if (item[1].equals("models")) {
+                        showModelPicker(e);
+                    } else {
+                        retestEntry(e, true);
+                    }
+                }
+            });
+            addFull(menu, row);
+        }
+        // 2. Hold to confirm: destructive remove needs a full hold;
+        // releasing early cancels. No accidental tap deletes a key.
+        Craft.HoldButton remove = new Craft.HoldButton(this,
+                "Hold to remove");
+        Ui.margins(remove, Ui.dp(this, 6), Ui.dp(this, 8),
+                Ui.dp(this, 6), Ui.dp(this, 4));
+        remove.setOnConfirm(new Runnable() {
+            @Override public void run() {
+                pop.dismiss();
+                Store.removeEntry(MainActivity.this, e.id);
+                apiListSig = "";
+                toast(Store.providerDisplay(e.provider) + " removed.");
+                refresh();
+            }
+        });
+        addFull(menu, remove);
+        // Grow from the ... button: pivot at its corner, spring scale.
+        menu.setPivotX(Ui.dp(this, 220));
+        menu.setPivotY(0f);
+        menu.setScaleX(0.4f);
+        menu.setScaleY(0.4f);
+        menu.setAlpha(0f);
+        pop.showAsDropDown(anchor, -Ui.dp(this, 170), Ui.dp(this, 4));
+        menu.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(300)
+                .setInterpolator(new android.view.animation
+                        .OvershootInterpolator(1.4f))
+                .start();
+        Craft.haptic(anchor);
     }
 
     private LinearLayout permissionsCard() {
@@ -918,6 +1367,14 @@ public class MainActivity extends Activity implements LogBook.Listener {
         // tapping it (or the circle) ticks the step manually, remembered.
         checkBattery = new Ui.CheckView(this);
         btnBattery = actionButton("Allow");
+        toggleBattery = new Craft.SquashToggle(this);
+        toggleBattery.setOnToggle(new Runnable() {
+            @Override public void run() {
+                Store.setManualTick(MainActivity.this, "battery",
+                        toggleBattery.isOn());
+                refresh();
+            }
+        });
         addFull(c, permRow(checkBattery, "Battery: no restrictions",
                 "No restrictions.",
                 btnBattery, new View.OnClickListener() {
@@ -939,11 +1396,19 @@ public class MainActivity extends Activity implements LogBook.Listener {
                             toast("Open Battery \u2192 No restrictions.");
                         }
                     }
-                }));
+                }, toggleBattery));
         checkBattery.setOnClickListener(manualTickToggle("battery"));
         c.addView(divider());
         checkAutostart = new Ui.CheckView(this);
         btnAutostart = actionButton("Open");
+        toggleAutostart = new Craft.SquashToggle(this);
+        toggleAutostart.setOnToggle(new Runnable() {
+            @Override public void run() {
+                Store.setManualTick(MainActivity.this, "autostart",
+                        toggleAutostart.isOn());
+                refresh();
+            }
+        });
         addFull(c, permRow(checkAutostart, "Autostart (Xiaomi/HyperOS)",
                 "Allow Autostart.",
                 btnAutostart, new View.OnClickListener() {
@@ -960,7 +1425,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
                             toast("Turn on Autostart for Androfall.");
                         }
                     }
-                }));
+                }, toggleAutostart));
         checkAutostart.setOnClickListener(manualTickToggle("autostart"));
         return c;
     }
@@ -980,11 +1445,18 @@ public class MainActivity extends Activity implements LogBook.Listener {
         b.setPadding(Ui.dp(this, 16), Ui.dp(this, 9), Ui.dp(this, 16), Ui.dp(this, 9));
         b.setBackground(Ui.ripple(
                 Ui.rounded(0x335B6CFF, 0x665B6CFF, 999, this), 0x33FFFFFF));
+        Ui.pressable(b); // magnetic lean + haptic
         return b;
     }
 
     private LinearLayout permRow(Ui.CheckView check, String title, String sub,
                                  TextView button, View.OnClickListener click) {
+        return permRow(check, title, sub, button, click, null);
+    }
+
+    private LinearLayout permRow(Ui.CheckView check, String title, String sub,
+                                 TextView button, View.OnClickListener click,
+                                 Craft.SquashToggle toggle) {
         LinearLayout row = Ui.row(this);
         row.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
         row.addView(check, Ui.lp(Ui.dp(this, 24), Ui.dp(this, 24)));
@@ -999,6 +1471,13 @@ public class MainActivity extends Activity implements LogBook.Listener {
         textsLp.setMargins(Ui.dp(this, 12), 0, 0, 0);
         row.addView(texts, textsLp);
         button.setOnClickListener(click);
+        if (toggle != null) {
+            // 1. Toggle squash on the manual HyperOS steps.
+            LinearLayout.LayoutParams tLp = Ui.lp(Ui.dp(this, 52),
+                    Ui.dp(this, 30));
+            tLp.setMargins(0, 0, Ui.dp(this, 10), 0);
+            row.addView(toggle, tLp);
+        }
         row.addView(button);
         return row;
     }
@@ -1148,9 +1627,12 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private String firstMissing() {
         String perm = firstMissingPermission();
         if (perm != null) return perm;
-        String key = Store.apiKey(this);
-        if (key.isEmpty()) return "Add your Gemini API key in Setup.";
-        if (KeyGate.isInvalid(this, key)) return KeyGate.INVALID_MESSAGE + ".";
+        if (Store.apiEntries(this).isEmpty()) {
+            return "Add an API key in Setup.";
+        }
+        if (Health.rankedWorkingEntries(this).isEmpty()) {
+            return "No working API — retest it in Model.";
+        }
         return null;
     }
 
@@ -1200,38 +1682,35 @@ public class MainActivity extends Activity implements LogBook.Listener {
     }
 
     private void refreshInner() {
-        String key = Store.apiKey(this);
-        boolean hasKey = !key.isEmpty();
-        int keyState = KeyGate.state(this, key);
-        String shapeWarning = Store.keyShapeWarning(key);
-        checkKey.setDone(hasKey && keyState != KeyGate.INVALID
-                && shapeWarning == null);
+        java.util.List<Store.ApiEntry> working =
+                Health.rankedWorkingEntries(this);
+        Store.ApiEntry active = Store.activeEntry(this);
+        boolean hasKey = !working.isEmpty();
+        checkKey.setDone(hasKey);
         if (keyStatusOverride != null) {
             keyStatus.setText(keyStatusOverride);
             keyStatus.setTextColor(keyStatusColorOverride);
-        } else if (!hasKey) {
-            keyStatus.setText("");
-        } else if (keyState == KeyGate.INVALID) {
-            keyStatus.setText(KeyGate.INVALID_MESSAGE + ". "
-                    + "Local commands still work.");
-            keyStatus.setTextColor(Ui.RED);
-        } else if (shapeWarning != null) {
-            keyStatus.setText(shapeWarning);
-            keyStatus.setTextColor(Ui.RED);
-        } else if (keyState == KeyGate.VALID) {
-            keyStatus.setText("Key works ✓ Gemini accepted it");
-            keyStatus.setTextColor(Ui.GREEN);
         } else {
-            keyStatus.setText("Saved on this phone — tap Test key to check it");
-            keyStatus.setTextColor(Ui.TEXT_2);
+            keyStatus.setText("");
         }
-        btnTestKey.setVisibility(hasKey ? View.VISIBLE : View.GONE);
-        btnTestKey.setText(testingKey ? "Testing…" : "Test key");
-        modelName.setText(Store.modelDisplay(this));
-        modelSub.setText(keyState == KeyGate.VALID
-                ? "Tap to choose · loaded from your key"
-                : hasKey ? "Tap to choose"
-                : "Tap to choose · add a key to load live models");
+        btnTestKey.setVisibility(View.VISIBLE);
+        if (apiSkeleton != null) {
+            apiSkeleton.setVisibility(testingKey ? View.VISIBLE : View.GONE);
+        }
+        if (active != null && hasKey) {
+            modelName.setText(Store.providerDisplay(active.provider) + " · "
+                    + (active.modelDisplay == null
+                            || active.modelDisplay.isEmpty()
+                            ? active.model : active.modelDisplay));
+            modelSub.setText("Tap to choose model · "
+                    + Health.healthLabel(this, active) + " · "
+                    + (Store.visionCapable(active.provider, active.model)
+                            ? "vision" : "text only"));
+        } else {
+            modelName.setText("No working API yet");
+            modelSub.setText("Paste a key above — models show after it works");
+        }
+        rebuildApiList();
 
         boolean access = accessibilityOn();
         checkAccess.setDone(access);
@@ -1252,7 +1731,11 @@ public class MainActivity extends Activity implements LogBook.Listener {
         checkBattery.setDone(battery);
         btnBattery.setVisibility(battery ? View.GONE : View.VISIBLE);
         btnBattery.setText(visitedStep("battery") ? "I allowed it" : "Allow");
+        if (toggleBattery != null) toggleBattery.setOn(battery, false);
         boolean autostart = autostartDone();
+        if (toggleAutostart != null) {
+            toggleAutostart.setOn(autostart, false);
+        }
         checkAutostart.setDone(autostart);
         btnAutostart.setVisibility(autostart ? View.GONE : View.VISIBLE);
         btnAutostart.setText(visitedStep("autostart") ? "I allowed it" : "Open");
@@ -1276,21 +1759,42 @@ public class MainActivity extends Activity implements LogBook.Listener {
                     : "Setup first");
         }
         if (checkSetupKey != null) {
-            boolean keyOk = hasKey && keyState != KeyGate.INVALID
-                    && shapeWarning == null;
-            checkSetupKey.setDone(keyOk);
+            checkSetupKey.setDone(hasKey);
             btnSetupKey.setText(hasKey ? "Change" : "Add key");
             setupKeySub.setText(!hasKey
-                    ? "Paste your free key, test it, pick a model."
-                    : keyState == KeyGate.INVALID
-                    ? "Key not valid - paste a correct key."
-                    : keyState == KeyGate.VALID
-                    ? "Key works"
-                    : "Key saved - tap Change to test it.");
+                    ? "Paste any API key — Androfall detects it, then "
+                            + "shows its models."
+                    : Store.providerDisplay(active.provider) + " works · "
+                            + working.size() + " working API"
+                            + (working.size() == 1 ? "" : "s") + " saved.");
+        }
+        if (bankButton != null) {
+            bankButton.setVisibility(access ? View.VISIBLE : View.GONE);
         }
         if (btnStartNoKey != null) {
             btnStartNoKey.setVisibility(firstMissingPermission() == null
                     && firstMissing() != null ? View.VISIBLE : View.GONE);
+        }
+        // Setup just became complete (key + every permission, incl.
+        // returning from system Settings or a key test): go Home by
+        // itself, once, instead of leaving him sitting on Setup.
+        // Only on the incomplete -> complete transition, and only
+        // from Setup/Model — if he opens Setup later by hand while
+        // already complete, nothing fights him.
+        boolean complete = firstMissing() == null;
+        if (setupCompleteState == null) {
+            setupCompleteState = complete;
+        } else if (!setupCompleteState && complete) {
+            setupCompleteState = true;
+            if (currentPage == PAGE_SETUP || currentPage == PAGE_MODEL) {
+                LogBook.add("Setup complete — going Home.");
+                toast("Setup complete");
+                ui.post(new Runnable() {
+                    @Override public void run() { showPage(PAGE_HOME); }
+                });
+            }
+        } else {
+            setupCompleteState = complete;
         }
         renderLog();
     }
@@ -1319,7 +1823,10 @@ public class MainActivity extends Activity implements LogBook.Listener {
         } catch (Exception ignored) {
         }
         sb.append("Androfall ").append(version).append(" log\n");
-        sb.append("Model: ").append(Store.model(this)).append("\n\n");
+        Store.ApiEntry ae = Store.activeEntry(this);
+        sb.append("API: ").append(ae == null ? "none"
+                : Store.providerDisplay(ae.provider) + " / " + ae.model)
+                .append("\n\n");
         for (String line : LogBook.lines()) sb.append(line).append("\n");
         return sb.toString();
     }
@@ -1376,9 +1883,34 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private void startWithoutKey() {
         String perm = firstMissingPermission();
         if (perm != null) { showPage(PAGE_SETUP); toast(perm); return; }
-        LogBook.add("Start pressed without Gemini key - local commands + listening.");
+        LogBook.add("Start pressed without API key - local commands + listening.");
         OverlayService.start(this, OverlayService.ACTION_START);
         moveTaskToBack(true);
+    }
+
+    /**
+     * One tap: stop cursor/listening, then disable our own
+     * Accessibility service. Plain status; nothing is hidden from
+     * the bank — Androfall is genuinely off until Master turns
+     * Accessibility back on in Setup (Start routes him there).
+     */
+    private void pauseForBanking() {
+        if (OverlayService.running) {
+            OverlayService.start(this, OverlayService.ACTION_STOP);
+        }
+        boolean off = AgentService.pauseForBanking();
+        LogBook.add(off
+                ? "Paused for banking — cursor stopped, Accessibility off. "
+                        + "Open your bank app. To resume: Start, then turn "
+                        + "Accessibility back on in Setup."
+                : "Pause for banking: Accessibility was already off.");
+        toast(off
+                ? "Paused for banking. Accessibility is off — open your bank app."
+                : "Accessibility is already off.");
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() { refresh(); }
+        }, 600);
     }
 
     private void toast(String s) {
@@ -1388,167 +1920,434 @@ public class MainActivity extends Activity implements LogBook.Listener {
     // ---------------------------------------------------------- model picker
 
     private void maybeFetchModels(final boolean force) {
-        String key = Store.apiKey(this);
-        if (key.isEmpty()) return;
-        if (KeyGate.isInvalid(this, key)) {
-            if (force) toast(KeyGate.INVALID_MESSAGE + ".");
-            return; // known-bad key: no retry spam on every resume
+        Store.ApiEntry e = Store.activeEntry(this);
+        if (e != null && !Store.entryModelsUnlocked(this, e)) {
+            retestEntry(e, false);
         }
-        boolean fetched = getSharedPreferences("freefall", MODE_PRIVATE)
-                .getBoolean("models_fetched", false);
-        if (fetched && !force) return;
-        testKey(force);
     }
 
     /**
-     * Test the saved key with one cheap ListModels call: green when
-     * Google accepts it (models load too), red plain words when the key
-     * is refused, amber when the network cannot answer. A refused key
-     * trips the gate — Gemini stays off until a correct key is saved,
-     * and setup says so instead of retrying forever.
+     * Paste a key -> scan it against every provider endpoint ->
+     * category detected -> only that provider's models (whatever the
+     * key unlocks) are shown, ranked. Wrong key: plain error, nothing
+     * saved, no fake list. Models never show before a key validates.
      */
-    private void testKey(final boolean manual) {
-        final String key = Store.apiKey(this);
-        if (key.isEmpty() || testingKey) return;
-        String shapeWarning = Store.keyShapeWarning(key);
-        if (shapeWarning != null && key.length() < 20) {
-            keyStatusOverride = shapeWarning;
+    private void addApi(final boolean manual) {
+        if (testingKey || keyField == null) return;
+        final String key = Store.cleanKey(keyField.getText().toString());
+        final String baseUrl = baseUrlField == null ? ""
+                : baseUrlField.getText().toString().trim();
+        if (key.isEmpty()) {
+            if (manual) toast("Paste an API key first.");
+            return;
+        }
+        if (key.length() < 20) {
+            keyStatusOverride = "That key looks short — copy the whole key.";
             keyStatusColorOverride = Ui.RED;
             refresh();
             return;
         }
-        if (manual) KeyGate.allowRetest(this, key);
-        if (!manual && KeyGate.isInvalid(this, key)) return;
         testingKey = true;
-        keyStatusOverride = "Testing key…";
+        if (btnTestKey != null) btnTestKey.setProgress(0.02f, "Checking");
+        keyStatusOverride = "Checking which API this key belongs to…";
+        keyStatusColorOverride = Ui.TEXT_2;
+        refresh();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Providers.Detection d = Providers.detect(
+                        MainActivity.this, key, baseUrl,
+                        new Providers.Progress() {
+                    @Override public void onStage(final int done,
+                            final int total, final String provider) {
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                if (btnTestKey != null && testingKey) {
+                                    btnTestKey.setProgress(
+                                            total == 0 ? 0f
+                                                    : (float) done / total,
+                                            "Checking " + Store
+                                                    .providerDisplay(provider));
+                                }
+                            }
+                        });
+                    }
+                });
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        testingKey = false;
+                        if (d.provider == null) {
+                            if (btnTestKey != null) {
+                                btnTestKey.setResult("Key not accepted ✕",
+                                        false);
+                            }
+                            keyStatusOverride = d.plainError;
+                            keyStatusColorOverride = Ui.RED;
+                            LogBook.add("API key check failed: " + d.plainError);
+                            refresh();
+                            return;
+                        }
+                        String entryBase = Store.PROVIDER_CUSTOM.equals(d.provider)
+                                ? baseUrl : Store.presetBase(d.provider);
+                        Store.ApiEntry e = Store.addEntry(MainActivity.this,
+                                d.provider, entryBase, key, d.result.models);
+                        Store.setActiveEntry(MainActivity.this, e.id);
+                        Health.recordEntry(MainActivity.this, e.id, true);
+                        ProviderSupport.setModelChain(e.id, d.result.models);
+                        if (Store.PROVIDER_GEMINI.equals(d.provider)) {
+                            GeminiClient.setModelChain(d.result.models);
+                            Store.cacheModels(MainActivity.this, d.result.models);
+                        }
+                        // Pick best ranked working model if current not in list.
+                        java.util.List<Store.Model> ranked =
+                                Health.rankedWorkingModels(MainActivity.this, e);
+                        boolean found = false;
+                        for (Store.Model m : ranked) {
+                            if (m.id.equals(e.model)) found = true;
+                        }
+                        if (!found && !ranked.isEmpty()) {
+                            Store.setEntryModel(MainActivity.this, e.id,
+                                    ranked.get(0).id, ranked.get(0).displayName);
+                            e = Store.activeEntry(MainActivity.this);
+                        }
+                        keyField.setText("");
+                        if (baseUrlField != null) baseUrlField.setText("");
+                        if (btnTestKey != null) {
+                            btnTestKey.setResult("Key works ✓ "
+                                    + Store.providerDisplay(d.provider),
+                                    true);
+                        }
+                        keyStatusOverride = "Key works ✓ This is "
+                                + Store.providerDisplay(d.provider) + ".";
+                        keyStatusColorOverride = Ui.GREEN;
+                        LogBook.add(Store.providerDisplay(d.provider)
+                                + " key tested: works ✓ "
+                                + d.result.models.size() + " models unlocked.");
+                        apiListSig = "";
+                        refresh();
+                        // Show only this provider's models, ranked.
+                        showModelPicker(e);
+                        if (firstMissingPermission() != null) {
+                            toast("Key works. Now finish Setup.");
+                        }
+                    }
+                });
+            }
+        }, "freefall-key-detect").start();
+    }
+
+    /** Retest one saved API; success unhides it, failure hides it. */
+    private void retestEntry(final Store.ApiEntry entry,
+                             final boolean showPicker) {
+        if (testingKey) return;
+        final String key = Store.entryKey(this, entry.id);
+        if (key.isEmpty()) return;
+        KeyGate.allowRetest(this, entry.provider, key);
+        testingKey = true;
+        keyStatusOverride = "Retesting " + Store.providerDisplay(entry.provider) + "…";
         keyStatusColorOverride = Ui.TEXT_2;
         refresh();
         new Thread(new Runnable() {
             @Override
             public void run() {
                 final BrainProvider.ModelsResult res =
-                        new GeminiClient(MainActivity.this).listModels(key);
+                        Providers.client(MainActivity.this, entry).listModels(key);
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
                         testingKey = false;
-                        if (!key.equals(Store.apiKey(MainActivity.this))) {
-                            refresh(); // key changed while testing
-                            return;
-                        }
                         if (res.models != null && !res.models.isEmpty()) {
-                            Store.cacheModels(MainActivity.this, res.models);
-                            GeminiClient.setModelChain(res.models);
-                            getSharedPreferences("freefall", MODE_PRIVATE).edit()
-                                    .putBoolean("models_fetched", true).apply();
-                            boolean found = false;
-                            for (Store.Model m : res.models) {
-                                if (m.id.equals(Store.model(MainActivity.this))) {
-                                    found = true;
-                                }
-                            }
-                            if (!found) {
-                                Store.Model first = res.models.get(0);
-                                Store.setModel(MainActivity.this, first.id,
-                                        first.displayName);
-                            }
-                            keyStatusOverride = "Key works \u2713 Gemini accepted it";
+                            Store.cacheEntryModels(MainActivity.this, entry.id,
+                                    res.models, key);
+                            Health.recordEntry(MainActivity.this, entry.id, true);
+                            ProviderSupport.setModelChain(entry.id, res.models);
+                            keyStatusOverride = Store.providerDisplay(entry.provider)
+                                    + " works ✓";
                             keyStatusColorOverride = Ui.GREEN;
-                            LogBook.add("Gemini key tested: works \u2713");
-                            if (firstMissingPermission() != null) {
-                                showPage(PAGE_SETUP);
-                                toast("Key works. Now finish Setup.");
-                            }
-                        } else if (res.keyInvalid) {
-                            keyStatusOverride = KeyGate.INVALID_MESSAGE + ". "
-                                    + "Local commands still work.";
-                            keyStatusColorOverride = Ui.RED;
+                            apiListSig = "";
+                            refresh();
+                            if (showPicker) showModelPicker(entry);
                         } else {
-                            keyStatusOverride = "Could not test the key ("
-                                    + (res.shortError != null ? res.shortError
-                                    : "network problem")
-                                    + ") — key saved, tap Test key to retry.";
-                            keyStatusColorOverride = Ui.ACCENT;
+                            Health.recordEntry(MainActivity.this, entry.id, false);
+                            keyStatusOverride = res.shortError != null
+                                    ? res.shortError : "Retest failed.";
+                            keyStatusColorOverride = Ui.RED;
+                            apiListSig = "";
+                            refresh();
                         }
-                        refresh();
                     }
                 });
             }
-        }, "freefall-key-test").start();
+        }, "freefall-key-retest").start();
     }
 
-    private void showModelPicker() {
-        maybeFetchModels(true);
+    /** Only this entry's working models, ranked best first. */
+    private void showModelPicker(final Store.ApiEntry entry) {
+        if (entry == null || !Store.entryModelsUnlocked(this, entry)) {
+            toast("Models show after the key works.");
+            return;
+        }
         final Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-
         LinearLayout sheet = Ui.col(this);
         sheet.setBackground(Ui.rounded(Ui.CARD, Ui.STROKE, 28, this));
-        sheet.setPadding(Ui.dp(this, 22), Ui.dp(this, 22), Ui.dp(this, 22), Ui.dp(this, 14));
+        sheet.setPadding(Ui.dp(this, 22), Ui.dp(this, 22),
+                Ui.dp(this, 22), Ui.dp(this, 14));
+        sheet.setElevation(Ui.dp(this, 12));
 
-        TextView title = Ui.text(this, "Choose model", 20, Ui.TEXT, Ui.font(true));
-        sheet.addView(title);
-        TextView sub = Ui.text(this, Store.apiKey(this).isEmpty()
-                        ? "Add your API key and Androfall loads the live list from Gemini."
-                        : "Live from Gemini for your key. Fast models suit screen control best.",
+        // Title row + 8. search expand: magnifier grows into a field.
+        LinearLayout titleRow = Ui.row(this);
+        TextView title = Ui.text(this,
+                Store.providerDisplay(entry.provider) + " models",
+                20, Ui.TEXT, Ui.font(true));
+        title.setLetterSpacing(-0.015f);
+        titleRow.addView(title, Ui.lp(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        final EditText search = new EditText(this);
+        search.setHint("Search models");
+        search.setHintTextColor(Ui.TEXT_3);
+        search.setTextColor(Ui.TEXT);
+        search.setTextSize(14);
+        search.setSingleLine(true);
+        search.setBackground(Ui.rounded(Ui.BG, Ui.STROKE, 999, this));
+        search.setPadding(Ui.dp(this, 14), Ui.dp(this, 8),
+                Ui.dp(this, 14), Ui.dp(this, 8));
+        search.setVisibility(View.GONE);
+        final TextView searchIcon = Ui.text(this, "⌕", 22, Ui.ACCENT,
+                Ui.font(true));
+        searchIcon.setGravity(Gravity.CENTER);
+        searchIcon.setPadding(Ui.dp(this, 12), Ui.dp(this, 4),
+                Ui.dp(this, 12), Ui.dp(this, 4));
+        Ui.pressable(searchIcon);
+        titleRow.addView(search);
+        titleRow.addView(searchIcon);
+        sheet.addView(titleRow);
+        TextView sub = Ui.text(this,
+                "Only working models your key unlocks, best first.",
                 13, Ui.TEXT_2, Ui.font(false));
-        Ui.margins(sub, 0, Ui.dp(this, 6), 0, Ui.dp(this, 14));
+        Ui.margins(sub, 0, Ui.dp(this, 6), 0, Ui.dp(this, 12));
         sheet.addView(sub);
 
+        // 4. Tap pill glide: All / Vision / Text segmented control,
+        // pill glides + stretches between options.
+        final String[] cats = {"All", "Vision", "Text"};
+        final int[] catSel = {0};
+        FrameLayout segWrap = new FrameLayout(this);
+        segWrap.setBackground(Ui.rounded(Ui.BG, Ui.STROKE, 999, this));
+        final View segPill = new View(this);
+        segPill.setBackground(Ui.rounded(0x445B6CFF, 0x665B6CFF, 999, this));
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 92), Ui.dp(this, 34));
+        pillLp.topMargin = Ui.dp(this, 4);
+        pillLp.leftMargin = Ui.dp(this, 4);
+        segWrap.addView(segPill, pillLp);
+        LinearLayout segRow = Ui.row(this);
+        segRow.setPadding(Ui.dp(this, 4), Ui.dp(this, 4),
+                Ui.dp(this, 4), Ui.dp(this, 4));
+        final TextView[] segLabels = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            segLabels[i] = Ui.text(this, cats[i], 14,
+                    i == 0 ? Ui.TEXT : Ui.TEXT_3, Ui.fontMedium());
+            segLabels[i].setGravity(Gravity.CENTER);
+            segLabels[i].setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            segRow.addView(segLabels[i], Ui.lp(Ui.dp(this, 92),
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        segWrap.addView(segRow, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout segOuter = Ui.row(this);
+        segOuter.addView(segWrap);
+        Ui.margins(segOuter, 0, 0, 0, Ui.dp(this, 12));
+        sheet.addView(segOuter);
+
         ScrollView listScroll = new ScrollView(this);
-        LinearLayout list = Ui.col(this);
-        String selected = Store.model(this);
-        for (final Store.Model m : Store.cachedModels(this)) {
-            boolean isSel = m.id.equals(selected);
-            LinearLayout row = Ui.row(this);
-            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 13), Ui.dp(this, 16), Ui.dp(this, 13));
-            row.setBackground(Ui.ripple(
-                    Ui.rounded(isSel ? 0x335B6CFF : 0x00000000,
-                            isSel ? 0x665B6CFF : 0, 16, this), 0x22FFFFFF));
-            LinearLayout texts = Ui.col(this);
-            texts.addView(Ui.text(this, m.displayName, 16,
-                    isSel ? Ui.ACCENT : Ui.TEXT, Ui.fontMedium()));
-            TextView id = Ui.text(this, m.id, 12, Ui.TEXT_3, Ui.font(false));
-            Ui.margins(id, 0, Ui.dp(this, 2), 0, 0);
-            texts.addView(id);
-            row.addView(texts, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            if (isSel) row.addView(Ui.text(this, "✓", 18, Ui.ACCENT, Ui.font(true)));
-            Ui.margins(row, 0, 0, 0, Ui.dp(this, 6));
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    Store.setModel(MainActivity.this, m.id, m.displayName);
-                    GeminiClient.userPickedModel(m.id);
-                    dialog.dismiss();
-                    refresh();
+        final LinearLayout list = Ui.col(this);
+        final java.util.List<Store.Model> ranked =
+                Health.rankedWorkingModels(this, entry);
+        final Runnable rebuild = new Runnable() {
+            @Override public void run() {
+                list.removeAllViews();
+                String q = search.getText().toString().trim()
+                        .toLowerCase();
+                int shown = 0;
+                for (final Store.Model m : ranked) {
+                    boolean vision = Store.visionCapable(
+                            entry.provider, m.id);
+                    if (catSel[0] == 1 && !vision) continue;
+                    if (catSel[0] == 2 && vision) continue;
+                    if (!q.isEmpty()
+                            && !m.id.toLowerCase().contains(q)
+                            && !m.displayName.toLowerCase().contains(q)) {
+                        continue;
+                    }
+                    shown++;
+                    boolean isSel = m.id.equals(entry.model);
+                    LinearLayout row = Ui.row(MainActivity.this);
+                    row.setPadding(Ui.dp(MainActivity.this, 16), Ui.dp(MainActivity.this, 13),
+                            Ui.dp(MainActivity.this, 16), Ui.dp(MainActivity.this, 13));
+                    row.setBackground(Ui.ripple(
+                            Ui.rounded(isSel ? 0x335B6CFF : 0x00000000,
+                                    isSel ? 0x665B6CFF : 0, 16, MainActivity.this),
+                            0x22FFFFFF));
+                    LinearLayout texts = Ui.col(MainActivity.this);
+                    texts.addView(Ui.text(MainActivity.this, m.displayName, 16,
+                            isSel ? Ui.ACCENT : Ui.TEXT, Ui.fontMedium()));
+                    texts.addView(Ui.text(MainActivity.this, m.id + " · "
+                            + (vision ? "vision" : "text only"),
+                            12, Ui.TEXT_3, Ui.font(false)));
+                    row.addView(texts, Ui.lp(0,
+                            LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    if (isSel) {
+                        row.addView(Ui.text(MainActivity.this, "✓", 18, Ui.ACCENT,
+                                Ui.font(true)));
+                    }
+                    Ui.margins(row, 0, 0, 0, Ui.dp(MainActivity.this, 6));
+                    Ui.pressable(row);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            Craft.haptic(v);
+                            Store.setEntryModel(MainActivity.this,
+                                    entry.id, m.id, m.displayName);
+                            Store.setActiveEntry(MainActivity.this,
+                                    entry.id);
+                            if (Store.PROVIDER_GEMINI.equals(
+                                    entry.provider)) {
+                                GeminiClient.userPickedModel(m.id);
+                            } else {
+                                ProviderSupport.userPickedModel(
+                                        entry.id, m.id);
+                            }
+                            apiListSig = "";
+                            dialog.dismiss();
+                            refresh();
+                        }
+                    });
+                    // Skeleton handoff landing: rows fade/rise in.
+                    row.setAlpha(0f);
+                    row.setTranslationY(Ui.dp(MainActivity.this, 10));
+                    row.animate().alpha(1f).translationY(0f)
+                            .setStartDelay(Math.min(shown * 35L, 280L))
+                            .setDuration(300).start();
+                    list.addView(row);
+                }
+                if (shown == 0) {
+                    list.addView(Ui.text(MainActivity.this, ranked.isEmpty()
+                            ? "No working model right now — retest this API."
+                            : "No model matches.",
+                            14, Ui.TEXT_2, Ui.font(false)));
+                }
+            }
+        };
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            segLabels[i].setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    catSel[0] = idx;
+                    Craft.haptic(v);
+                    for (int j = 0; j < 3; j++) {
+                        segLabels[j].setTextColor(j == idx
+                                ? Ui.TEXT : Ui.TEXT_3);
+                    }
+                    segPill.animate()
+                            .translationX(idx * Ui.dp(MainActivity.this, 92))
+                            .scaleX(1.18f).setDuration(280)
+                            .setInterpolator(new android.view.animation
+                                    .DecelerateInterpolator(1.8f))
+                            .withEndAction(new Runnable() {
+                                @Override public void run() {
+                                    segPill.animate().scaleX(1f)
+                                            .setDuration(220)
+                                            .setInterpolator(
+                                                    new android.view.animation
+                                                            .OvershootInterpolator(2.4f))
+                                            .start();
+                                }
+                            }).start();
+                    rebuild.run();
                 }
             });
-            list.addView(row);
         }
-        listScroll.addView(list);
-        sheet.addView(listScroll, Ui.lp(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 380)));
-
-        TextView close = Ui.text(this, "Close", 15, Ui.TEXT_2, Ui.fontMedium());
-        close.setGravity(Gravity.CENTER);
-        close.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 10));
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dialog.dismiss();
+        searchIcon.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Craft.haptic(v);
+                if (search.getVisibility() == View.VISIBLE) {
+                    search.setText("");
+                    search.setVisibility(View.GONE);
+                    rebuild.run();
+                    return;
+                }
+                search.setVisibility(View.VISIBLE);
+                LinearLayout.LayoutParams lp = Ui.lp(Ui.dp(
+                        MainActivity.this, 44),
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                search.setLayoutParams(lp);
+                search.setAlpha(0f);
+                android.animation.ValueAnimator a =
+                        android.animation.ValueAnimator.ofInt(
+                                Ui.dp(MainActivity.this, 44),
+                                Ui.dp(MainActivity.this, 190));
+                a.setDuration(320);
+                a.setInterpolator(new android.view.animation
+                        .DecelerateInterpolator(1.6f));
+                a.addUpdateListener(new android.animation.ValueAnimator
+                        .AnimatorUpdateListener() {
+                    @Override public void onAnimationUpdate(
+                            android.animation.ValueAnimator anim) {
+                        LinearLayout.LayoutParams p =
+                                (LinearLayout.LayoutParams)
+                                        search.getLayoutParams();
+                        p.width = (Integer) anim.getAnimatedValue();
+                        search.setLayoutParams(p);
+                        search.setAlpha(Math.min(1f,
+                                anim.getAnimatedFraction() * 1.6f));
+                    }
+                });
+                a.start();
+                search.requestFocus();
             }
         });
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a,
+                    int b, int n) { }
+            @Override public void onTextChanged(CharSequence s, int a,
+                    int b, int n) { }
+            @Override public void afterTextChanged(Editable s) {
+                rebuild.run();
+            }
+        });
+        rebuild.run();
+        listScroll.addView(list);
+        sheet.addView(listScroll, Ui.lp(
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 380)));
+        TextView close = Ui.text(this, "Close", 15, Ui.TEXT_2,
+                Ui.fontMedium());
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 10));
+        Ui.pressable(close);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dialog.dismiss(); }
+        });
         sheet.addView(close);
-
         dialog.setContentView(sheet);
         Window win = dialog.getWindow();
         if (win != null) {
             win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             WindowManager.LayoutParams lp = win.getAttributes();
-            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels
+                    * 0.92f);
             lp.gravity = Gravity.CENTER;
             win.setAttributes(lp);
         }
         dialog.show();
+        // Sheet springs in.
+        sheet.setScaleX(0.92f);
+        sheet.setScaleY(0.92f);
+        sheet.setAlpha(0f);
+        sheet.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(320)
+                .setInterpolator(new android.view.animation
+                        .OvershootInterpolator(1.2f)).start();
     }
 
     private void showTypeDialog() {

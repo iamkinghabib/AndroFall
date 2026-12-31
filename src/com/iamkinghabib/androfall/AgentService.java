@@ -94,6 +94,17 @@ public class AgentService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         lastEventAt = System.currentTimeMillis();
+        // Touch takeover: a real user click while the agent is
+        // working (not our own action, which lands <1.2s before)
+        // pauses the agent — user input always wins.
+        if (event.getEventType()
+                == AccessibilityEvent.TYPE_VIEW_CLICKED
+                && AgentEngine.isRunning()
+                && System.currentTimeMillis()
+                        - AgentEngine.lastActionAt > 1500) {
+            Runnable r = AgentEngine.takeoverListener;
+            if (r != null) r.run();
+        }
     }
 
     /**
@@ -119,6 +130,24 @@ public class AgentService extends AccessibilityService {
 
     @Override
     public void onInterrupt() {
+    }
+
+    /**
+     * Pause for banking: turn our own Accessibility service OFF
+     * (disableSelf) so banking apps that refuse to run while an
+     * accessibility service is active can open. This only pauses
+     * Androfall — it does not hide the app or evade any bank check.
+     * Resume is the normal Setup step: switch Accessibility back on.
+     */
+    public static boolean pauseForBanking() {
+        AgentService svc = instance;
+        if (svc == null) return false;
+        try {
+            svc.disableSelf();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     @Override

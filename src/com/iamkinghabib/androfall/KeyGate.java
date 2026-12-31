@@ -54,20 +54,46 @@ public final class KeyGate {
         }
     }
 
-    public static int state(Context c, String key) {
+    private static String fpKey(String provider) {
+        return Store.PROVIDER_GEMINI.equals(provider)
+                ? "key_state_fp" : "key_state_fp_" + provider;
+    }
+
+    private static String stateKey(String provider) {
+        return Store.PROVIDER_GEMINI.equals(provider)
+                ? "key_state" : "key_state_" + provider;
+    }
+
+    public static int state(Context c, String provider, String key) {
         String fp = fingerprint(key);
         if (fp.isEmpty()) return UNKNOWN;
         SharedPreferences p = prefs(c);
-        if (!fp.equals(p.getString("key_state_fp", ""))) return UNKNOWN;
-        return p.getInt("key_state", UNKNOWN);
+        if (!fp.equals(p.getString(fpKey(provider), ""))) return UNKNOWN;
+        return p.getInt(stateKey(provider), UNKNOWN);
+    }
+
+    public static int state(Context c, String key) {
+        return state(c, Store.PROVIDER_GEMINI, key);
+    }
+
+    public static boolean isInvalid(Context c, String provider, String key) {
+        return state(c, provider, key) == INVALID;
     }
 
     public static boolean isInvalid(Context c, String key) {
-        return state(c, key) == INVALID;
+        return isInvalid(c, Store.PROVIDER_GEMINI, key);
+    }
+
+    public static boolean isValid(Context c, String provider, String key) {
+        return state(c, provider, key) == VALID;
     }
 
     public static boolean isValid(Context c, String key) {
-        return state(c, key) == VALID;
+        return isValid(c, Store.PROVIDER_GEMINI, key);
+    }
+
+    public static boolean providerAllowed(Context c, String provider, String key) {
+        return !Store.cleanKey(key).isEmpty() && !isInvalid(c, provider, key);
     }
 
     /** Gemini may be tried only when this exact key is not known-bad. */
@@ -75,42 +101,60 @@ public final class KeyGate {
         return !Store.cleanKey(key).isEmpty() && !isInvalid(c, key);
     }
 
-    public static void markValid(Context c, String key) {
+    public static void markValid(Context c, String provider, String key) {
         String fp = fingerprint(key);
         if (fp.isEmpty()) return;
-        prefs(c).edit().putString("key_state_fp", fp)
-                .putInt("key_state", VALID).apply();
+        prefs(c).edit().putString(fpKey(provider), fp)
+                .putInt(stateKey(provider), VALID).apply();
         LogBook.clearOnce("key-invalid");
     }
 
+    public static void markValid(Context c, String key) {
+        markValid(c, Store.PROVIDER_GEMINI, key);
+    }
+
     /** Returns true the first time this key is marked invalid. */
-    public static boolean markInvalid(Context c, String key) {
+    public static boolean markInvalid(Context c, String provider, String key) {
         String fp = fingerprint(key);
         if (fp.isEmpty()) return false;
-        boolean first = state(c, key) != INVALID;
-        prefs(c).edit().putString("key_state_fp", fp)
-                .putInt("key_state", INVALID).apply();
+        boolean first = state(c, provider, key) != INVALID;
+        prefs(c).edit().putString(fpKey(provider), fp)
+                .putInt(stateKey(provider), INVALID).apply();
         if (first) {
-            LogBook.addOnce("key-invalid:" + fp,
-                    INVALID_MESSAGE + ". On-device commands still work; "
-                            + "Gemini stays off until a correct key is saved.");
+            LogBook.addOnce("key-invalid:" + provider + ":" + fp,
+                    Store.providerDisplay(provider)
+                            + " key not valid. On-device commands still work; "
+                            + "that provider stays off until a correct key "
+                            + "is saved.");
         }
         return first;
     }
 
+    public static boolean markInvalid(Context c, String key) {
+        return markInvalid(c, Store.PROVIDER_GEMINI, key);
+    }
+
     /** A different key was saved: forget the old verdict entirely. */
-    public static void keyChanged(Context c, String newKey) {
-        if (!fingerprint(newKey).equals(prefs(c).getString("key_state_fp", ""))) {
-            prefs(c).edit().remove("key_state_fp").remove("key_state").apply();
+    public static void keyChanged(Context c, String provider, String newKey) {
+        if (!fingerprint(newKey).equals(prefs(c).getString(fpKey(provider), ""))) {
+            prefs(c).edit().remove(fpKey(provider)).remove(stateKey(provider)).apply();
             LogBook.clearOnce("key-invalid");
         }
     }
 
+    public static void keyChanged(Context c, String newKey) {
+        keyChanged(c, Store.PROVIDER_GEMINI, newKey);
+    }
+
     /** User pressed Test key: allow one explicit re-check of the same key. */
-    public static void allowRetest(Context c, String key) {
-        if (isInvalid(c, key)) {
-            prefs(c).edit().remove("key_state_fp").remove("key_state").apply();
+    public static void allowRetest(Context c, String provider, String key) {
+        if (isInvalid(c, provider, key)) {
+            prefs(c).edit().remove(fpKey(provider)).remove(stateKey(provider)).apply();
             LogBook.clearOnce("key-invalid");
         }
+    }
+
+    public static void allowRetest(Context c, String key) {
+        allowRetest(c, Store.PROVIDER_GEMINI, key);
     }
 }
