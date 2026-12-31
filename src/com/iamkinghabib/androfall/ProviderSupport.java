@@ -17,7 +17,7 @@ import java.util.Map;
  * fails (busy/quota/unavailable/timeout), switch to the next model in
  * that provider's fetched list and retry the same request.
  */
-final class ProviderSupport {
+public final class ProviderSupport {
 
     /**
      * Streaming execution: return the first COMPLETE action JSON in
@@ -64,6 +64,31 @@ final class ProviderSupport {
             new HashMap<String, Long>();
 
     private ProviderSupport() {
+    }
+
+    /**
+     * Provider-agnostic prompt contract: the agent loop builds ONE rich
+     * planner prompt for every brain (Gemini, Claude, ChatGPT, DeepSeek,
+     * Groq, ...). It is split here so each client can send the standing
+     * instructions through that provider's REAL system channel
+     * (Gemini systemInstruction, Claude system, OpenAI system message)
+     * instead of flattening everything into one user blob. Prompts
+     * without the markers (e.g. transcription) pass through as user.
+     * Returns {systemOrNull, user}.
+     */
+    public static final String SYS_MARK = "<<ANDROFALL_SYSTEM>>\n";
+    public static final String USER_MARK = "\n<<ANDROFALL_USER>>\n";
+
+    public static String[] splitSystem(String prompt) {
+        if (prompt != null && prompt.startsWith(SYS_MARK)) {
+            int i = prompt.indexOf(USER_MARK);
+            if (i > 0) {
+                return new String[]{
+                        prompt.substring(SYS_MARK.length(), i),
+                        prompt.substring(i + USER_MARK.length())};
+            }
+        }
+        return new String[]{null, prompt == null ? "" : prompt};
     }
 
     static void setSwitchListener(SwitchListener l) {

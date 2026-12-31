@@ -66,12 +66,25 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     private Ui.CursorView cursor;
     private TextView label;
     private TextView execIndicator;
+    private Ui.WaveformView waveform;
+    // Live translate + read aloud state.
+    private volatile boolean liveTranslateActive = false;
+    private volatile boolean liveTranslatePaused = false;
+    private volatile float liveTranslateSpeed = 1.0f;
+    private volatile int liveTranslateGen = 0;
     private Ui.GuideView guideView;
     // Command queue: give commands one after another, executed in
     // order. Bottom indicator shows executing/queued; done ones vanish.
     private final java.util.ArrayDeque<String> commandQueue =
             new java.util.ArrayDeque<String>();
     private String executingNow = null;
+    /** Bottom action list (Skydive/Freefall-style): planned step,
+     *  executing task, queued commands, recently done/skipped. */
+    private String plannedStep = null;
+    private final java.util.List<String> recentDone =
+            new java.util.ArrayList<String>();
+    private final java.util.List<String> recentSkipped =
+            new java.util.ArrayList<String>();
     /** Cursor rest position (bottom-centre until dragged elsewhere). */
     private int restX = -1;
     private int restY = -1;
@@ -308,11 +321,10 @@ public class OverlayService extends Service implements AgentEngine.Listener {
     }
 
     private void shutdown() {
-        commandGen++;
+        stopExecuting("Androfall stopped.");
         if (live != null) { live.cancel(); live = null; }
         if (capture != null) capture.stop();
         releaseWakeLock();
-        AgentEngine.stop("Androfall stopped.");
         stopForeground(true);
         stopSelf();
     }
@@ -357,6 +369,11 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         labelLp.setMargins(Ui.dp(this, 2), Ui.dp(this, 10), 0, 0);
         label.setVisibility(View.GONE);
+        waveform = new Ui.WaveformView(this);
+        LinearLayout.LayoutParams waveLp = Ui.lp(Ui.dp(this, 34),
+                Ui.dp(this, 28));
+        waveLp.setMargins(Ui.dp(this, 2), Ui.dp(this, 8), 0, 0);
+        root.addView(waveform, waveLp);
         root.addView(label, labelLp);
 
         guideView = new Ui.GuideView(this);
@@ -378,10 +395,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             @Override public void run() {
                 ui.post(new Runnable() {
                     @Override public void run() {
-                        if (!AgentEngine.isRunning()) return;
-                        AgentEngine.stop("You took over — paused.");
-                        executingNow = null;
-                        updateExecIndicator();
+                        if (!AgentEngine.isRunning() && !continuousActive) return;
+                        stopExecuting("You took over — paused.");
                         setLabel("You took over — paused. "
                                 + "Say a command to continue.", true);
                         startListening();
@@ -393,15 +408,20 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         // Bottom executing indicator (Freefall one-dot style).
         execIndicator = Ui.text(this, "", 13, 0xFFEEF2FF,
                 Ui.fontMedium());
-        execIndicator.setBackground(Ui.rounded(0xE61B2560, 0x665B6CFF,
-                999, this));
+        // Frosted liquid glass, not a solid blue pill.
+        execIndicator.setBackground(Ui.glass(this));
         execIndicator.setElevation(Ui.dp(this, 8));
-        execIndicator.setPadding(Ui.dp(this, 16), Ui.dp(this, 9),
-                Ui.dp(this, 16), Ui.dp(this, 9));
-        execIndicator.setMaxWidth(Ui.dp(this, 320));
-        execIndicator.setSingleLine(true);
-        execIndicator.setEllipsize(
-                android.text.TextUtils.TruncateAt.END);
+        execIndicator.setPadding(Ui.dp(this, 18), Ui.dp(this, 14),
+                Ui.dp(this, 18), Ui.dp(this, 14));
+        // Wrap, never ellipsize: "Executing: scroll left side ·
+        // screen → Google G…" hid the provider/meaning. Full text
+        // readable on up to 3 centred lines.
+        execIndicator.setMaxWidth(Ui.dp(this, 340));
+        execIndicator.setSingleLine(false);
+        execIndicator.setMaxLines(9);
+        execIndicator.setEllipsize(null);
+        execIndicator.setGravity(Gravity.START);
+        execIndicator.setLineSpacing(Ui.dp(this, 2), 1.05f);
         execIndicator.setVisibility(View.GONE);
         WindowManager.LayoutParams execParams =
                 new WindowManager.LayoutParams(
@@ -412,6 +432,15 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT);
         execParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                execParams.flags |= WindowManager.LayoutParams
+                        .FLAG_BLUR_BEHIND;
+                java.lang.reflect.Field f = WindowManager.LayoutParams
+                        .class.getField("blurBehindRadius");
+                f.setInt(execParams, Ui.dp(this, 24));
+            } catch (Exception ignored) { }
+        }
         execParams.y = Ui.dp(this, 36);
         try {
             wm.addView(execIndicator, execParams);
@@ -579,6 +608,15 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             @Override
             public void run() {
                 mode = m;
+                if (waveform != null) {
+                    waveform.setState(m == Mode.LISTENING
+                            ? Ui.WaveformView.LISTENING
+                            : m == Mode.SPEAKING
+                            ? Ui.WaveformView.SPEAKING
+                            : m == Mode.PAUSED
+                            ? Ui.WaveformView.PAUSED
+                            : Ui.WaveformView.THINKING);
+                }
                 if (pulse != null) {
                     pulse.cancel();
                     pulse = null;
@@ -639,6 +677,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 } else {
                     workingGen++;
                 }
+                if (m == Mode.PAUSED) updateExecIndicator();
             }
         });
     }
@@ -706,30 +745,59 @@ public class OverlayService extends Service implements AgentEngine.Listener {
 
     // ----------------------------------------------------------------- voice
 
+    /**
+     * Stop whatever is executing RIGHT NOW — continuous scroll,
+     * planner/agent task, queued commands — and clear the bottom
+     * indicator. Used by every stop synonym, cursor tap while
+     * working, and takeover, so no path leaves a stale
+     * "Executing: …" under a Paused cursor (Master's screenshot).
+     * Listening state is the caller's choice.
+     */
+    private void stopExecuting(String why) {
+        plannedStep = null;
+        liveTranslateActive = false;
+        liveTranslatePaused = false;
+        liveTranslateGen++;
+        if (tts != null) tts.stop();
+        commandGen++;
+        if (continuousActive) stopContinuous(why);
+        AgentEngine.stop(why);
+        executingNow = null;
+        commandQueue.clear();
+        pendingQuestion = null;
+        liveTranscript = "";
+        updateExecIndicator();
+    }
+
+    /** Pause: stop executing, mic off, indicator accurate. */
+    private void pauseAll() {
+        stopExecuting("Paused by you.");
+        userPaused = true;
+        if (live != null) { live.cancel(); live = null; }
+        if (capture != null) capture.stop();
+        releaseWakeLock();
+        setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+        updateExecIndicator();
+    }
+
     /** Tap cursor = pause/resume. While working, tap stops the task and pauses. */
     private void onCursorTap() {
-        if (continuousActive) stopContinuous("Stopped by tap.");
-        if (mode == Mode.LISTENING) {
-            userPaused = true;
-            if (live != null) { live.cancel(); live = null; }
-            capture.stop();
-            releaseWakeLock();
-            setMode(Mode.PAUSED, "Paused — tap cursor to listen");
-        } else if (mode == Mode.PAUSED) {
+        // Mode can read LISTENING while an agent task runs (speech
+        // start flips it) — executing state wins over mode, so a
+        // tap always stops the task instead of only muting the mic
+        // and leaving "Executing: …" stale under Paused.
+        if (mode == Mode.PAUSED && !AgentEngine.isRunning()
+                && !continuousActive) {
             userPaused = false;
             startListening();
-        } else if (mode == Mode.WORKING || AgentEngine.isRunning()) {
-            commandGen++;
-            userPaused = true;
-            AgentEngine.stop("Stopped by you.");
-            setMode(Mode.PAUSED, "Paused — tap cursor to listen");
-        } else if (mode == Mode.SPEAKING) {
-            userPaused = true;
+            return;
+        }
+        if (mode == Mode.SPEAKING) {
             listenAfterSpeech = false;
             speechGen++;
             if (tts != null) tts.stop();
-            setMode(Mode.PAUSED, "Paused — tap cursor to listen");
         }
+        pauseAll();
     }
 
     private void askAndListen(String question) {
@@ -865,13 +933,33 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 @Override
                 public void run() {
                     if (gen != commandGen || userPaused) return;
-                    setMode(Mode.LISTENING, "Listening…");
+                    // While a task executes, stay WORKING: flipping to
+                    // LISTENING made cursor-tap only mute the mic and
+                    // left the agent + Executing indicator running.
+                    if (!AgentEngine.isRunning() && !continuousActive) {
+                        setMode(Mode.LISTENING, "Listening…");
+                    }
                 }
             });
         }
 
         @Override
         public void onPcm(byte[] pcm) {
+            if (waveform != null && pcm.length >= 2) {
+                double sum = 0;
+                int n = Math.min(pcm.length / 2, 800);
+                for (int i = 0; i < n; i++) {
+                    int v = (pcm[2 * i] & 0xFF) | (pcm[2 * i + 1] << 8);
+                    sum += (double) v * v;
+                }
+                double rms = Math.sqrt(sum / Math.max(1, n)) / 32768.0;
+                final float lvl = (float) Math.min(1.0, rms * 6.0);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (waveform != null) waveform.setLevel(lvl);
+                    }
+                });
+            }
             synchronized (utterancePcm) {
                 if (utterancePcm.size() < 16000 * 2 * 25) {
                     utterancePcm.write(pcm, 0, pcm.length);
@@ -911,6 +999,30 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 return;
             }
             capture.stop(); // mic closed while transcribing/acting
+            // Chosen language is not English/auto: on-device Vosk is
+            // English-only and would only garble Bangla/Hindi/…, so
+            // the brain STT hears it directly (live words come back
+            // in his script). English/auto keep the instant path.
+            String lang = Store.language(OverlayService.this);
+            if (!lang.equals("auto") && !lang.equals("en")
+                    && KeyGate.geminiAllowed(OverlayService.this,
+                            Store.geminiKey(OverlayService.this))) {
+                if (live != null) live.abandonUtterance();
+                final int genL = commandGen;
+                if (AgentEngine.isRunning() || continuousActive) {
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (!userPaused) startListening();
+                        }
+                    });
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!userPaused) transcribeAndRun(wav, genL);
+                    }
+                });
+                return;
+            }
             // Paired listening: on-device (lgraph + grammar) gives the
             // instant words; Gemini speech-to-text verifies every
             // non-trivial command before acting, raced against a hard
@@ -957,6 +1069,16 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                             public void run() { startListening(); }
                         });
                         return;
+                    }
+                    if (AgentEngine.isRunning() || continuousActive) {
+                        // A task is executing: mic must stay live so
+                        // "stop" lands instantly, even while this
+                        // utterance is being verified.
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                if (!userPaused) startListening();
+                            }
+                        });
                     }
                     if (KeyGate.geminiAllowed(OverlayService.this,
                             Store.geminiKey(OverlayService.this))) {
@@ -1212,6 +1334,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         switch (verdict.kind) {
             case HOME: case BACK: case RECENTS: case APP_DRAWER:
             case SCROLL_UP: case SCROLL_DOWN:
+            case SCROLL_LEFT: case SCROLL_RIGHT:
             case FLASHLIGHT: case VOLUME:
             case STOP_LISTENING: case CLOSE: case REPEAT:
             case CONTINUOUS_SCROLL: case STOP_ACTION: case CURSOR_SPEED:
@@ -1494,20 +1617,54 @@ public class OverlayService extends Service implements AgentEngine.Listener {
      */
     private void onHeard(String heard, boolean typed) {
         CommandFilter.Verdict verdict = CommandFilter.classify(heard);
+        if (liveTranslateActive) {
+            String n = CommandFilter.normalize(heard);
+            if (verdict.kind == CommandFilter.Kind.STOP_ACTION
+                    || verdict.kind == CommandFilter.Kind.STOP_LISTENING) {
+                LogBook.add("Live translate stopped by you.");
+                stopExecuting("Stopped.");
+                startListening();
+                return;
+            }
+            if (n.equals("pause") || n.contains("\u09a5\u09be\u09ae\u09cb \u098f\u0995\u099f\u09c1")
+                    || n.equals("\u09a6\u09be\u0981\u09a1\u09be\u0993")) {
+                liveTranslatePaused = true;
+                if (tts != null) tts.stop();
+                setLabel("Paused — say continue", true);
+                startListening();
+                return;
+            }
+            if (n.equals("continue") || n.equals("resume")
+                    || n.contains("\u099a\u09be\u09b2\u09bf\u09af\u09bc\u09c7 \u09af\u09be\u0993")
+                    || n.contains("\u0986\u09ac\u09be\u09b0 \u09aa\u09a1\u09bc")) {
+                liveTranslatePaused = false;
+                startListening();
+                return;
+            }
+            if (n.contains("faster") || n.contains("\u09a4\u09be\u09a1\u09bc\u09be\u09a4\u09be\u09a1\u09bc\u09bf")) {
+                liveTranslateSpeed = Math.min(1.8f, liveTranslateSpeed * 1.25f);
+                startListening();
+                return;
+            }
+            if (n.contains("slower") || n.contains("\u09a7\u09c0\u09b0\u09c7")) {
+                liveTranslateSpeed = Math.max(0.6f, liveTranslateSpeed * 0.8f);
+                startListening();
+                return;
+            }
+        }
+        if (verdict.kind == CommandFilter.Kind.LIVE_TRANSLATE) {
+            startLiveTranslate();
+            return;
+        }
         if (verdict.kind == CommandFilter.Kind.STOP_ACTION
-                && (continuousActive || AgentEngine.isRunning())) {
-            // Stop (any synonym) ends what's executing; queued
-            // commands then run in order, listening stays on.
-            if (continuousActive) {
-                stopContinuous("Heard stop — scrolling stopped.");
-            }
-            if (AgentEngine.isRunning()) {
-                AgentEngine.stop("Stopped by you.");
-                executingNow = null;
-            }
-            liveTranscript = "";
-            updateExecIndicator();
-            runNextQueued();
+                && (continuousActive || AgentEngine.isRunning()
+                        || executingNow != null || !commandQueue.isEmpty())) {
+            // Stop (any synonym) interrupts ANY executing task —
+            // continuous, planner-driven scroll, queued — instantly.
+            // Queue cleared, indicator cleared, listening stays on.
+            LogBook.add("Heard stop — stopping everything executing.");
+            stopExecuting("Stopped by you.");
+            startListening();
             return;
         }
         if (pendingQuestion != null && !typed
@@ -1565,22 +1722,13 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 runCommand(heard, heard);
                 return;
             case STOP_ACTION:
-                // Nothing continuous running: "stop" pauses as before.
+                // Nothing executing: "stop" pauses as before.
                 LogBook.add("Heard: \"" + heard + "\" — pausing listening.");
-                userPaused = true;
-                capture.stop();
-                setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+                pauseAll();
                 return;
             case STOP_LISTENING:
-                commandQueue.clear();
-                executingNow = null;
-                if (continuousActive) stopContinuous("Stopped.");
-                AgentEngine.stop(null);
-                updateExecIndicator();
                 LogBook.add("Heard: \"" + heard + "\" — pausing listening.");
-                userPaused = true;
-                capture.stop();
-                setMode(Mode.PAUSED, "Paused — tap cursor to listen");
+                pauseAll();
                 return;
             case CLOSE:
                 LogBook.add("Heard: \"" + heard + "\" — closing Androfall.");
@@ -1592,6 +1740,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             case APP_DRAWER:
             case SCROLL_UP:
             case SCROLL_DOWN:
+            case SCROLL_LEFT:
+            case SCROLL_RIGHT:
             case OPEN_APP:
             case TYPE_TEXT:
             case REPEAT:
@@ -1618,6 +1768,8 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         }
         capture.stop();
         AgentService svc = AgentService.instance;
+        // Live screen watch: fingerprint BEFORE acting, verify after.
+        final String beforeSig = svc != null ? drawerSig(svc) : "";
         String label;
         String logLine;
         switch (verdict.kind) {
@@ -1644,43 +1796,42 @@ public class OverlayService extends Service implements AgentEngine.Listener {
                 break;
             case APP_DRAWER: {
                 if (!needAccessibility(svc)) return;
-                // Home first, then the launcher's swipe-up drawer
-                // gesture (how 0.0.6 opened it). Pointer flies to the
-                // bottom edge where the gesture starts.
-                final AgentService drawerSvc = svc;
-                svc.global(android.accessibilityservice.AccessibilityService
-                        .GLOBAL_ACTION_HOME);
-                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-                final int cx = dm.widthPixels / 2;
-                final int fromY = dm.heightPixels * 92 / 100;
-                final int toY = dm.heightPixels * 35 / 100;
-                flyTo(cx, fromY, "App drawer…");
-                ui.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        drawerSvc.swipe(cx, fromY, cx, toY, 280);
-                    }
-                }, 450);
+                openAppDrawer(svc);
                 label = "App drawer";
-                logLine = "Opened app drawer (local, instant).";
+                logLine = "Opening app drawer (home, swipe, verify).";
                 break;
             }
             case SCROLL_DOWN:
-            case SCROLL_UP: {
+            case SCROLL_UP:
+            case SCROLL_LEFT:
+            case SCROLL_RIGHT: {
                 if (!needAccessibility(svc)) return;
                 android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
                 int cx = dm.widthPixels / 2;
-                flyTo(cx, dm.heightPixels / 2,
-                        verdict.kind == CommandFilter.Kind.SCROLL_DOWN
-                                ? "Scrolling down…" : "Scrolling up…");
+                int cy = dm.heightPixels / 2;
+                // Scroll left = content moves left = finger swipes
+                // right; scroll right = swipe left. (0.0.15 bug:
+                // "scroll to the left side" scrolled DOWN.)
                 if (verdict.kind == CommandFilter.Kind.SCROLL_DOWN) {
+                    flyTo(cx, cy, "Scrolling down…");
                     svc.swipe(cx, dm.heightPixels * 72 / 100, cx,
                             dm.heightPixels * 30 / 100, 300);
                     label = "Scrolled down";
-                } else {
+                } else if (verdict.kind == CommandFilter.Kind.SCROLL_UP) {
+                    flyTo(cx, cy, "Scrolling up…");
                     svc.swipe(cx, dm.heightPixels * 30 / 100, cx,
                             dm.heightPixels * 72 / 100, 300);
                     label = "Scrolled up";
+                } else if (verdict.kind == CommandFilter.Kind.SCROLL_LEFT) {
+                    flyTo(cx, cy, "Scrolling left…");
+                    svc.swipe(dm.widthPixels * 25 / 100, cy,
+                            dm.widthPixels * 78 / 100, cy, 300);
+                    label = "Scrolled left";
+                } else {
+                    flyTo(cx, cy, "Scrolling right…");
+                    svc.swipe(dm.widthPixels * 78 / 100, cy,
+                            dm.widthPixels * 25 / 100, cy, 300);
+                    label = "Scrolled right";
                 }
                 logLine = label + " (local, instant).";
                 break;
@@ -1707,7 +1858,9 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             }
             case REPEAT: {
                 if (lastLocalKind == CommandFilter.Kind.SCROLL_DOWN
-                        || lastLocalKind == CommandFilter.Kind.SCROLL_UP) {
+                        || lastLocalKind == CommandFilter.Kind.SCROLL_UP
+                        || lastLocalKind == CommandFilter.Kind.SCROLL_LEFT
+                        || lastLocalKind == CommandFilter.Kind.SCROLL_RIGHT) {
                     runLocal(new CommandFilter.Verdict(lastLocalKind, lastLocalArg), heard);
                 } else {
                     LogBook.add("Nothing to repeat yet.");
@@ -1785,6 +1938,7 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         }
         LogBook.add(logLine);
         setMode(Mode.WORKING, label);
+        verifyLocalAction(verdict, beforeSig, label);
         ui.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -1811,8 +1965,10 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             return;
         }
         if (dir == null || dir.isEmpty()) {
-            dir = lastLocalKind == CommandFilter.Kind.SCROLL_UP
-                    ? "up" : "down";
+            dir = lastLocalKind == CommandFilter.Kind.SCROLL_UP ? "up"
+                    : lastLocalKind == CommandFilter.Kind.SCROLL_LEFT ? "left"
+                    : lastLocalKind == CommandFilter.Kind.SCROLL_RIGHT ? "right"
+                    : "down";
         }
         continuousDir = dir;
         continuousActive = true;
@@ -1820,8 +1976,9 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         updateExecIndicator();
         continuousStartedAt = System.currentTimeMillis();
         final int gen = ++continuousGen;
-        lastLocalKind = dir.equals("up")
-                ? CommandFilter.Kind.SCROLL_UP
+        lastLocalKind = dir.equals("up") ? CommandFilter.Kind.SCROLL_UP
+                : dir.equals("left") ? CommandFilter.Kind.SCROLL_LEFT
+                : dir.equals("right") ? CommandFilter.Kind.SCROLL_RIGHT
                 : CommandFilter.Kind.SCROLL_DOWN;
         LogBook.add("Heard: \"" + heard + "\" — scrolling " + dir
                 + " continuously until you say stop.");
@@ -1846,9 +2003,16 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         }
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int cx = dm.widthPixels / 2;
+        int cy = dm.heightPixels / 2;
         if (continuousDir.equals("up")) {
             svc.swipe(cx, dm.heightPixels * 32 / 100, cx,
                     dm.heightPixels * 68 / 100, 420);
+        } else if (continuousDir.equals("left")) {
+            svc.swipe(dm.widthPixels * 25 / 100, cy,
+                    dm.widthPixels * 78 / 100, cy, 420);
+        } else if (continuousDir.equals("right")) {
+            svc.swipe(dm.widthPixels * 78 / 100, cy,
+                    dm.widthPixels * 25 / 100, cy, 420);
         } else {
             svc.swipe(cx, dm.heightPixels * 68 / 100, cx,
                     dm.heightPixels * 32 / 100, 420);
@@ -1993,28 +2157,40 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         ui.post(new Runnable() {
             @Override public void run() {
                 if (execIndicator == null) return;
-                if (executingNow == null && commandQueue.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                if (userPaused || mode == Mode.PAUSED) {
+                    if (commandQueue.isEmpty()) {
+                        execIndicator.setVisibility(View.GONE);
+                        return;
+                    }
+                    sb.append("● Paused\n");
+                } else if (executingNow != null) {
+                    sb.append("▶ Executing: ").append(executingNow).append("\n");
+                    if (plannedStep != null) {
+                        sb.append("▸ Now: ").append(plannedStep).append("\n");
+                    }
+                }
+                int n = 1;
+                for (String q : commandQueue) {
+                    sb.append("◷ Queued ").append(n++).append(": ")
+                            .append(q).append("\n");
+                }
+                for (String d : recentDone) {
+                    sb.append("✓ Done: ").append(d).append("\n");
+                }
+                for (String sk : recentSkipped) {
+                    sb.append("⊘ Skipped: ").append(sk).append("\n");
+                }
+                if (sb.length() == 0) {
                     execIndicator.setVisibility(View.GONE);
                     return;
                 }
-                StringBuilder sb = new StringBuilder("● ");
-                if (executingNow != null) {
-                    sb.append("Executing: ").append(executingNow);
-                }
-                if (!commandQueue.isEmpty()) {
-                    if (executingNow != null) sb.append("  ·  ");
-                    sb.append("Queued: ").append(commandQueue.peek());
-                    if (commandQueue.size() > 1) {
-                        sb.append(" (+").append(commandQueue.size() - 1)
-                                .append(")");
-                    }
-                }
-                execIndicator.setText(sb.toString());
+                // Full text, wraps — never truncated with dots.
+                execIndicator.setText(sb.toString().trim());
                 execIndicator.setVisibility(View.VISIBLE);
             }
         });
     }
-
     private void enqueueCommand(String task) {
         if (commandQueue.size() >= 10) {
             LogBook.add("Queue full — dropped: \"" + task + "\"");
@@ -2031,10 +2207,15 @@ public class OverlayService extends Service implements AgentEngine.Listener {
 
     /** Run the next queued command, or go back to plain listening. */
     private void runNextQueued() {
+        if (userPaused) {
+            // Keep the queue intact for resume; indicator says Paused.
+            updateExecIndicator();
+            return;
+        }
         String next = commandQueue.poll();
         updateExecIndicator();
-        if (next == null || userPaused) {
-            if (!userPaused) startListening();
+        if (next == null) {
+            startListening();
             return;
         }
         LogBook.add("Executing queued: \"" + next + "\"");
@@ -2109,6 +2290,332 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         startListening(); // mic stays live: queue more, or say stop
     }
 
+
+
+    /**
+     * App drawer with verification. Cause of the 0.0.15 failure: one
+     * short 280ms swipe from 92% height, fired 450ms after Home
+     * while the launcher was still animating, and success was
+     * claimed without checking. Now: Home, settle, snapshot, long
+     * swipe from the very bottom edge, verify the screen changed,
+     * retry stronger, report honestly if it still did not open.
+     */
+    private void openAppDrawer(final AgentService svc) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                svc.global(android.accessibilityservice.AccessibilityService
+                        .GLOBAL_ACTION_HOME);
+                sleepQuiet(800); // launcher settle, not mid-animation
+                android.util.DisplayMetrics dm =
+                        getResources().getDisplayMetrics();
+                final int cx = dm.widthPixels / 2;
+                String before = drawerSig(svc);
+                flyTo(cx, dm.heightPixels * 97 / 100, "App drawer…");
+                sleepQuiet(350);
+                svc.swipe(cx, dm.heightPixels * 97 / 100, cx,
+                        dm.heightPixels * 25 / 100, 450);
+                sleepQuiet(800);
+                if (!drawerSig(svc).equals(before)) {
+                    LogBook.add("App drawer opened (verified on screen).");
+                    ui.post(new Runnable() { @Override public void run() {
+                        setLabel("App drawer", true);
+                    }});
+                    return;
+                }
+                // Retry: stronger, longer, from above the dock.
+                LogBook.add("Drawer swipe did not open it — retrying stronger.");
+                svc.swipe(cx, dm.heightPixels * 85 / 100, cx,
+                        dm.heightPixels * 15 / 100, 650);
+                sleepQuiet(900);
+                if (!drawerSig(svc).equals(before)) {
+                    LogBook.add("App drawer opened on retry (verified).");
+                    ui.post(new Runnable() { @Override public void run() {
+                        setLabel("App drawer", true);
+                    }});
+                    return;
+                }
+                LogBook.add("App drawer did NOT open after two swipes "
+                        + "(launcher refused the gesture).");
+                ui.post(new Runnable() { @Override public void run() {
+                    setLabel("Could not open the drawer — swipe up once", true);
+                    startListening();
+                }});
+            }
+        }, "androfall-drawer").start();
+    }
+
+    private String drawerSig(AgentService svc) {
+        try {
+            AgentService.Snapshot snap = svc.snapshot();
+            StringBuilder sb = new StringBuilder(snap.packageName);
+            sb.append(':').append(snap.elements.size());
+            for (AgentService.Element e : snap.elements) {
+                if (e.text != null && !e.text.isEmpty()) {
+                    sb.append('|').append(e.text.hashCode());
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+
+    /**
+     * Never assume success: after a local action, watch the real
+     * screen. If nothing changed, retry once (open app / home) or
+     * say honestly it did not happen. Agent actions already verify
+     * every step in AgentEngine; drawer verifies in openAppDrawer.
+     */
+    private void verifyLocalAction(final CommandFilter.Verdict verdict,
+                                   final String beforeSig,
+                                   final String label) {
+        switch (verdict.kind) {
+            case HOME: case BACK: case RECENTS:
+            case SCROLL_DOWN: case SCROLL_UP:
+            case SCROLL_LEFT: case SCROLL_RIGHT:
+            case OPEN_APP:
+                break;
+            default:
+                return;
+        }
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                AgentService svc = AgentService.instance;
+                if (svc == null || userPaused) return;
+                if (!drawerSig(svc).equals(beforeSig)) {
+                    LogBook.add("Verified on screen: " + label + ".");
+                    return;
+                }
+                // Nothing changed — retry once where a retry makes sense.
+                if (verdict.kind == CommandFilter.Kind.OPEN_APP) {
+                    LogBook.add("Screen did not change — retrying open "
+                            + verdict.argument + ".");
+                    String err = svc.openApp(verdict.argument);
+                    if (err != null) openAppLocal(verdict.argument);
+                    ui.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            AgentService s2 = AgentService.instance;
+                            if (s2 != null
+                                    && drawerSig(s2).equals(beforeSig)) {
+                                LogBook.add("Still not opened — saying so.");
+                                setLabel("Could not open "
+                                        + verdict.argument, true);
+                            } else {
+                                LogBook.add("Opened on retry (verified).");
+                            }
+                        }
+                    }, 1200);
+                } else if (verdict.kind == CommandFilter.Kind.HOME) {
+                    svc.global(android.accessibilityservice
+                            .AccessibilityService.GLOBAL_ACTION_HOME);
+                    LogBook.add("Home did not land — pressed again.");
+                } else {
+                    LogBook.add("Screen did not change after " + label
+                            + " (may already be at the end).");
+                }
+            }
+        }, 1000);
+    }
+
+    // ---------------------------------------------------- live translate
+    /**
+     * "Live translate this page": screenshot + accessibility text ->
+     * brain translates to his chosen language (Bangla on Auto) ->
+     * cursor travels block by block down the page, translated text
+     * beside it, spoken aloud in his language. Scroll/page change
+     * re-translates the new screen; runs until stop/pause/tap.
+     * Original page untouched. Honest limits: image/video text is
+     * read by vision when the model supports it; fast-changing
+     * pages lag one translation round-trip.
+     */
+    private void startLiveTranslate() {
+        Store.ApiEntry entry = Store.activeEntry(this);
+        if (entry == null || Store.entryKey(this, entry.id).isEmpty()) {
+            setLabel("Add an API key first — live translate needs the brain", true);
+            startListening();
+            return;
+        }
+        liveTranslateActive = true;
+        liveTranslatePaused = false;
+        final int gen = ++liveTranslateGen;
+        executingNow = "Live translate · reading aloud — say stop";
+        updateExecIndicator();
+        LogBook.add("Live translate started (say stop / pause / continue / faster / slower).");
+        new Thread(new Runnable() {
+            @Override public void run() { liveTranslateLoop(gen); }
+        }, "androfall-live-translate").start();
+        startListening();
+    }
+
+    private void liveTranslateLoop(int gen) {
+        String lastSig = "";
+        while (liveTranslateActive && gen == liveTranslateGen && !userPaused) {
+            if (liveTranslatePaused) { sleepQuiet(400); continue; }
+            AgentService svc = AgentService.instance;
+            if (svc == null) {
+                ui.post(new Runnable() { @Override public void run() {
+                    setLabel("Accessibility is off — cannot read the page", true);
+                }});
+                break;
+            }
+            AgentService.Snapshot snap = svc.snapshot();
+            if (snap.hasPasswordField || snap.looksLikePayment
+                    || Store.isExcluded(this, snap.packageName)) {
+                ui.post(new Runnable() { @Override public void run() {
+                    setLabel("Private screen — not translating", true);
+                }});
+                sleepQuiet(2000);
+                continue;
+            }
+            StringBuilder sig = new StringBuilder(snap.packageName);
+            java.util.List<AgentService.Element> blocks =
+                    new java.util.ArrayList<AgentService.Element>();
+            for (AgentService.Element e : snap.elements) {
+                String tx = e.text != null && !e.text.trim().isEmpty()
+                        ? e.text.trim() : (e.desc == null ? "" : e.desc.trim());
+                if (tx.length() < 2) continue;
+                sig.append('|').append(e.id).append(':').append(tx.hashCode());
+                blocks.add(e);
+            }
+            if (sig.toString().equals(lastSig)) { sleepQuiet(1500); continue; }
+            lastSig = sig.toString();
+            java.util.Collections.sort(blocks,
+                    new java.util.Comparator<AgentService.Element>() {
+                @Override public int compare(AgentService.Element a,
+                                             AgentService.Element b) {
+                    if (a.bounds.top != b.bounds.top) return a.bounds.top - b.bounds.top;
+                    return a.bounds.left - b.bounds.left;
+                }
+            });
+            if (blocks.size() > 40) blocks = blocks.subList(0, 40);
+            String lang = Store.language(this);
+            String target = (lang.equals("auto") || lang.equals("bn"))
+                    ? "Bangla" : Store.languageDisplay(this);
+            StringBuilder page = new StringBuilder();
+            for (AgentService.Element e : blocks) {
+                String tx = e.text != null && !e.text.trim().isEmpty()
+                        ? e.text.trim() : e.desc.trim();
+                page.append("[").append(e.id).append("] ").append(tx).append("\n");
+            }
+            String prompt = ProviderSupport.SYS_MARK
+                    + "You translate a phone screen for its owner and he "
+                    + "listens while you read. Translate every block to "
+                    + target + ", natural and clear, keeping names/numbers. "
+                    + "Also read meaningful text visible only in the "
+                    + "screenshot (images/banners) as extra lines with "
+                    + "id -1 and x,y (0-1000). Skip navigation chrome "
+                    + "already in " + target + ". Reply strict JSON only: "
+                    + "{\"lines\":[{\"id\":3,\"t\":\"translated\"},"
+                    + "{\"id\":-1,\"x\":500,\"y\":300,\"t\":\"translated\"}]}"
+                    + ProviderSupport.USER_MARK
+                    + "PAGE BLOCKS:\n" + page;
+            Store.ApiEntry entry = Store.activeEntry(this);
+            if (entry == null) break;
+            String shot = svc.screenshotBase64(snap);
+            BrainProvider.Result r = brain().ask(
+                    Store.entryKey(this, entry.id), entry.model, prompt, shot);
+            if (!liveTranslateActive || gen != liveTranslateGen) return;
+            if (r.error != null || r.text == null) {
+                LogBook.add("Live translate brain error: "
+                        + (r.shortError != null ? r.shortError : r.error));
+                sleepQuiet(2500);
+                lastSig = ""; // retry same page
+                continue;
+            }
+            java.util.Map<Integer, AgentService.Element> byId =
+                    new java.util.HashMap<Integer, AgentService.Element>();
+            for (AgentService.Element e : blocks) byId.put(e.id, e);
+            java.util.List<String[]> lines = new java.util.ArrayList<String[]>();
+            try {
+                String t = r.text.trim();
+                org.json.JSONObject o = new org.json.JSONObject(
+                        t.substring(t.indexOf('{'), t.lastIndexOf('}') + 1));
+                org.json.JSONArray arr = o.optJSONArray("lines");
+                if (arr != null) for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject ln = arr.optJSONObject(i);
+                    if (ln == null) continue;
+                    String tx = ln.optString("t", "").trim();
+                    if (tx.isEmpty()) continue;
+                    lines.add(new String[]{String.valueOf(ln.optInt("id", -1)),
+                            String.valueOf(ln.optInt("x", 500)),
+                            String.valueOf(ln.optInt("y", 500)), tx});
+                }
+            } catch (Exception ignored) { }
+            if (lines.isEmpty()) { // panel fallback: read plain lines
+                for (String ln : r.text.split("\n")) {
+                    if (!ln.trim().isEmpty()) {
+                        lines.add(new String[]{"-1", "500", "500", ln.trim()});
+                    }
+                }
+            }
+            for (String[] ln : lines) {
+                if (!liveTranslateActive || gen != liveTranslateGen) return;
+                while (liveTranslatePaused && liveTranslateActive
+                        && gen == liveTranslateGen) sleepQuiet(300);
+                int id = -1, x, y;
+                try { id = Integer.parseInt(ln[0]); } catch (Exception ignored) { }
+                AgentService.Element e = byId.get(id);
+                if (e != null) {
+                    x = e.bounds.centerX(); y = e.bounds.centerY();
+                } else {
+                    x = Integer.parseInt(ln[1]) * snap.screenW / 1000;
+                    y = Integer.parseInt(ln[2]) * snap.screenH / 1000;
+                }
+                flyTo(x, y, ln[3]);
+                speakTranslate(ln[3]);
+                // Mic back on between blocks so stop/pause lands.
+                ui.post(new Runnable() { @Override public void run() {
+                    if (liveTranslateActive && !userPaused) startListening();
+                }});
+                sleepQuiet(250);
+            }
+            // Page read: wait for scroll/change, then read the new page.
+            ui.post(new Runnable() { @Override public void run() {
+                if (liveTranslateActive) {
+                    setLabel("Scroll — I will translate the next part", true);
+                }
+            }});
+        }
+        if (gen == liveTranslateGen) {
+            liveTranslateActive = false;
+            ui.post(new Runnable() { @Override public void run() {
+                executingNow = null;
+                updateExecIndicator();
+            }});
+        }
+    }
+
+    private void speakTranslate(String text) {
+        if (ttsReady && tts != null) {
+            String lang = Store.language(this);
+            Locale loc = (lang.equals("auto") || lang.equals("bn"))
+                    ? new Locale("bn") : new Locale(lang);
+            int lr = tts.setLanguage(loc);
+            if (lr == TextToSpeech.LANG_MISSING_DATA
+                    || lr == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(Locale.getDefault());
+            }
+            tts.setSpeechRate(1.05f * liveTranslateSpeed);
+            capture.stop(); // never listen to our own voice
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "translate");
+            long wait = (long) ((900 + text.length() * 95L)
+                    / liveTranslateSpeed);
+            long end = System.currentTimeMillis() + wait;
+            while (System.currentTimeMillis() < end
+                    && liveTranslateActive && !liveTranslatePaused) {
+                sleepQuiet(120);
+            }
+            tts.setSpeechRate(1.05f);
+        } else {
+            sleepQuiet(1200);
+        }
+    }
+
+    private static void sleepQuiet(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
+    }
+
     // -------------------------------------------------------------------- TTS
 
     private void initTts() {
@@ -2144,6 +2651,16 @@ public class OverlayService extends Service implements AgentEngine.Listener {
         listenAfterSpeech = thenListen;
         final int gen = ++speechGen;
         if (ttsReady && tts != null) {
+            // Speak in his chosen language (Bangla/Hindi/…) when the
+            // phone's TTS voice supports it; honest fallback otherwise.
+            String lang = Store.language(this);
+            if (!lang.equals("auto")) {
+                int lr = tts.setLanguage(new Locale(lang));
+                if (lr == TextToSpeech.LANG_MISSING_DATA
+                        || lr == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault());
+                }
+            }
             int r = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "freefall");
             if (r == TextToSpeech.SUCCESS) {
                 // Safety net if the utterance callback never fires.
@@ -2185,6 +2702,15 @@ public class OverlayService extends Service implements AgentEngine.Listener {
 
     @Override
     public void onState(AgentEngine.State state, String detail) {
+        if (state == AgentEngine.State.ACTING && detail != null
+                && !detail.isEmpty()) {
+            if (plannedStep != null && !plannedStep.equals(detail)) {
+                recentDone.add(plannedStep);
+                while (recentDone.size() > 2) recentDone.remove(0);
+            }
+            plannedStep = detail;
+            updateExecIndicator();
+        }
         if (state == AgentEngine.State.THINKING || state == AgentEngine.State.ACTING) {
             setMode(Mode.WORKING, detail);
         } else if (state == AgentEngine.State.IDLE && mode == Mode.WORKING
@@ -2235,11 +2761,33 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             startListening();
             return;
         }
+        if (plannedStep != null) {
+            if (spoken != null && (spoken.startsWith("Dry run")
+                    || spoken.contains("Say yes to confirm"))) {
+                recentSkipped.add(plannedStep);
+                while (recentSkipped.size() > 2) recentSkipped.remove(0);
+            } else if (!question) {
+                recentDone.add(plannedStep);
+                while (recentDone.size() > 2) recentDone.remove(0);
+            }
+            plannedStep = null;
+        }
+        executingNow = null; // done commands disappear from indicator
+        if (userPaused) {
+            updateExecIndicator();
+            return;
+        }
         if (question) {
             pendingQuestion = spoken;
         }
-        executingNow = null; // done commands disappear from indicator
         updateExecIndicator();
+        if (!Store.speakReplies(this)) {
+            // Speak replies off (Freefall-style): show it, stay silent.
+            // Live translate still speaks when commanded.
+            setMode(Mode.LISTENING, spoken);
+            startListening();
+            return;
+        }
         setMode(Mode.SPEAKING, spoken);
         speak(spoken, true); // then straight back to listening
     }

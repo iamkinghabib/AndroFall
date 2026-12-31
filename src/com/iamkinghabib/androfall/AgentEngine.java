@@ -81,11 +81,29 @@ public class AgentEngine {
     public static volatile Runnable takeoverListener;
 
     private static void moveCursor(int x, int y, String label) {
+        if (appContext != null && Store.mode(appContext).equals("background")) {
+            return; // Background mode: work without the cursor.
+        }
         Listener l = listener;
         if (l != null) l.onMoveCursor(x, y, label);
     }
 
+    /** Conversation memory across commands (this session). */
+    private static volatile String prevCommand = "";
+    private static volatile String pendingPrev = "";
+    /** Last conversation turns: "He said: … / Androfall: …" lines. */
+    private static final java.util.List<String> conversation =
+            new java.util.ArrayList<String>();
+    private static volatile String prevOutcome = "";
+
     private static void finished(String spoken, boolean question) {
+        if (spoken != null && !spoken.isEmpty()) {
+            prevOutcome = spoken;
+            synchronized (conversation) {
+                conversation.add("Androfall: " + spoken);
+                while (conversation.size() > 12) conversation.remove(0);
+            }
+        }
         Listener l = listener;
         if (l != null) l.onFinished(spoken, question);
     }
@@ -114,6 +132,16 @@ public class AgentEngine {
             appContext = ctx.getApplicationContext();
         }
         riskyConfirmed = confirmed;
+        if (task != null && !task.equals(prevCommand)) {
+            // Keep the last command as context for follow-ups
+            // ("now the second one", "translate that").
+            pendingPrev = prevCommand;
+            synchronized (conversation) {
+                conversation.add("He said: " + task);
+                while (conversation.size() > 12) conversation.remove(0);
+            }
+            prevCommand = task;
+        }
         final int id = ++runId; // a new command always replaces the old one
         running = true;
         Thread thread = new Thread(new Runnable() {
@@ -184,7 +212,8 @@ public class AgentEngine {
         boolean forceScreenshot = false;
 
         final boolean explore = isExploreTask(task);
-        final boolean guideMode = isGuideTask(task);
+        final boolean guideMode = isGuideTask(task)
+                || (appContext != null && Store.mode(appContext).equals("guide"));
         if (guideMode) {
             log("Guide mode: pointing + explaining only, never clicking.");
         }
@@ -235,7 +264,8 @@ public class AgentEngine {
                     || forceScreenshot)
                     ? svc.screenshotBase64(snap) : null;
             forceScreenshot = false;
-            String prompt = buildPrompt(task, history, snap, shot != null);
+            String prompt = buildPrompt(task, history, snap, shot != null,
+                    step, stepLimit);
             log("Step " + step + ": asking " + brain.displayName() + "…");
             state(State.THINKING, "Asking " + brain.displayName()
                     + "… (step " + step + ")");
@@ -280,6 +310,28 @@ public class AgentEngine {
             }
             String kind = action.optString("action", "").trim().toLowerCase();
             String reason = action.optString("reason", "").trim();
+            // Direction guardrail: the brain must reason about the
+            // goal, but a scroll that contradicts the direction the
+            // user actually said never executes — it is sent back
+            // with a correction and the brain re-plans. (0.0.15:
+            // "scroll to the left side" scrolled down because the
+            // planner prompt only offered down/up.)
+            String wantDir = explicitDirection(task);
+            if (kind.equals("scroll") && wantDir != null) {
+                String gotDir = action.optString("direction", "")
+                        .trim().toLowerCase();
+                if (!wantDir.equals(gotDir)) {
+                    history.add("DIRECTION WRONG: user asked to scroll "
+                            + wantDir + " but you chose '" + gotDir
+                            + "'. Scroll " + wantDir + " — direction "
+                            + "words are literal, never substitute "
+                            + "down/up for left/right.");
+                    log("Brain chose scroll " + gotDir + " for a "
+                            + wantDir + " command — corrected, re-planning.");
+                    forceScreenshot = true;
+                    continue;
+                }
+            }
             // GUIDE hard block: show, never do.
             if (guideMode && (kind.equals("tap") || kind.equals("tap_xy")
                     || kind.equals("type") || kind.equals("long_press")
@@ -354,9 +406,38 @@ public class AgentEngine {
                 repeatCount = 0;
             }
             lastSignature = signature;
+            if (appContext != null && Store.mode(appContext).equals("dryrun")
+                    && !kind.equals("done") && !kind.equals("ask")) {
+                String would = describeAction(kind, action);
+                log("Dry-run: would " + would + " — doing nothing.");
+                finished("Dry run. I would " + would + ". Nothing was done.", false);
+                return;
+            }
             state(State.ACTING, describeAction(kind, action));
+            String beforeSig = screenSignature(snap);
             String done = execute(id, svc, snap, action, kind, reason);
             history.add("Step " + step + ": " + done);
+            // Verify the result on the real screen before the next
+            // plan: did anything actually change? Feed that back so
+            // the brain self-corrects instead of assuming success.
+            if (!kind.equals("done") && !kind.equals("ask")
+                    && !kind.equals("wait") && alive(id)) {
+                if (!waitSettle(id)) return;
+                AgentService svcAfter = AgentService.instance;
+                if (svcAfter != null) {
+                    AgentService.Snapshot after = svcAfter.snapshot();
+                    boolean changed = !screenSignature(after)
+                            .equals(beforeSig);
+                    history.add("Result check step " + step + ": screen "
+                            + (changed ? "CHANGED — action had an effect."
+                                    : "did NOT change — that action may "
+                                    + "have failed or hit nothing. Do "
+                                    + "not repeat it blindly; look again "
+                                    + "and choose a different element, "
+                                    + "direction or route."));
+                    if (!changed) forceScreenshot = true;
+                }
+            }
             if (kind.equals("done")) {
                 finished(action.optString("message", "Done."), false);
                 return;
@@ -424,9 +505,45 @@ public class AgentEngine {
         if (kind.equals("scroll")) {
             return t.equals("scroll") || t.equals("scroll down")
                     || t.equals("scroll up") || t.equals("swipe up")
-                    || t.equals("swipe down");
+                    || t.equals("swipe down") || t.equals("scroll left")
+                    || t.equals("scroll right")
+                    || t.equals("scroll to the left side")
+                    || t.equals("scroll to the right side");
         }
         return false;
+    }
+
+    /**
+     * Direction the user explicitly said for a scroll, or null.
+     * "scroll to the left side" -> left. Swipe wording inverts:
+     * "swipe left" moves content right.
+     */
+    public static String explicitDirection(String task) {
+        String t = CommandFilter.normalize(task);
+        if (!t.contains("scroll") && !t.contains("swipe")
+                && !t.contains("swiping")) return null;
+        if (t.contains("swipe left") || t.contains("swiping left")) return "right";
+        if (t.contains("swipe right") || t.contains("swiping right")) return "left";
+        if (t.contains("swipe up") || t.contains("swiping up")) return "down";
+        if (t.contains("swipe down") || t.contains("swiping down")) return "up";
+        if (t.contains(" left")) return "left";
+        if (t.contains(" right")) return "right";
+        if (t.contains(" up")) return "up";
+        if (t.contains(" down")) return "down";
+        return null;
+    }
+
+    /** Cheap screen fingerprint for result verification. */
+    private static String screenSignature(AgentService.Snapshot snap) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(snap.packageName).append('|').append(snap.elements.size());
+        for (AgentService.Element e : snap.elements) {
+            sb.append('|').append(e.text).append('/').append(e.desc)
+                    .append('@').append(e.bounds.left).append(',')
+                    .append(e.bounds.top);
+            if (sb.length() > 4000) break;
+        }
+        return sb.toString();
     }
 
     static boolean isContinuousTask(String task) {
@@ -510,7 +627,11 @@ public class AgentEngine {
                 || t.contains("this one") || t.contains("that one")
                 || t.contains("game") || t.contains("photo")
                 || t.contains("picture") || t.contains("video")
-                || t.contains("look at") || t.contains("see this");
+                || t.contains("look at") || t.contains("see this")
+                || t.contains("what is") || t.contains("summar")
+                || t.contains("translate") || t.contains("read this")
+                || t.contains("read aloud") || t.contains("explain")
+                || t.contains("on screen") || t.contains("on the screen");
     }
 
     private static String doneMessage(String kind, JSONObject a) {
@@ -544,13 +665,56 @@ public class AgentEngine {
         return s.length() > 160 ? s.substring(0, 160) : s;
     }
 
+    /**
+     * One rich, provider-agnostic planner prompt for EVERY brain the
+     * user adds (Gemini, Claude, ChatGPT, DeepSeek, Groq, Qwen, ...):
+     * standing system instructions (identity, reasoning protocol,
+     * direction semantics, action tools, safety, self-check, recovery)
+     * + per-step user context (his exact words, history with result
+     * checks, learned map, screen tree, screenshot note, step budget).
+     * Clients split it via ProviderSupport.splitSystem and send the
+     * system part through each provider's real system channel. Never
+     * dumb this down for a weaker model — same full brain for all.
+     */
     private static String buildPrompt(String task, List<String> history,
-                                      AgentService.Snapshot snap, boolean hasShot) {
+                                      AgentService.Snapshot snap, boolean hasShot,
+                                      int step, int stepLimit) {
         StringBuilder sb = new StringBuilder();
-        sb.append("You are Androfall, an agent that controls an Android phone for the user, one action at a time.\n");
-        sb.append("The user spoke this command while looking at the current screen. ");
+        sb.append(ProviderSupport.SYS_MARK);
+        sb.append("You are Androfall, a real AI agent that controls an Android phone for its owner, one action at a time. You are his hands and eyes: he speaks, you understand, find, and complete the job yourself — including when he does not know where a thing lives. He may be a disabled user relying on you fully, or a normal user wanting hands-free automation; either way, finish the whole job, do not hand it back half-done.\n");
+        sb.append("REASONING PROTOCOL — before every action, think silently in this order: (1) GOAL: what outcome does he want, in his exact words? (2) STATE: where am I now (app, screen), what has already been done, and what did the last Result check prove? (3) GAP: what is still missing between this screen and the goal? (4) PLAN: the shortest safe route (search first, then menus); if the last route failed, a DIFFERENT route. (5) ACTION: exactly one tool action below. (6) SELF-CHECK: will this action visibly move toward the goal? If it repeats a failed action or contradicts his words, choose another.\n");
+        sb.append("DIRECTION SEMANTICS ARE LITERAL: scroll left = horizontal list moves left, scroll right = moves right, up/down vertical. 'Swipe left' as a gesture = scroll right; 'swipe right' = scroll left. Never substitute down for left/right or any direction for another. Numbers, names, targets and stop conditions in his words are literal too.\n");
+        sb.append("CONVERSATION: he talks to you like a chatbot assistant who also has hands. Answer questions conversationally in message (spoken if Speak replies is on), remember context, accept corrections mid-task and adjust, and act on screen when he asks. Not only commands — conversation.\\n");
+        sb.append("FULL BRAIN — use all of it, not only tapping: (a) ANSWER questions about the screen ('what is this', 'which is cheapest') from tree+screenshot, reply done with the answer in \"message\" (spoken aloud, can be a few sentences for answers/summaries). (b) SUMMARISE / READ ALOUD: 'summarize this', 'read this to me' -> done with a clear summary/reading in message, in his language. (c) TRANSLATE visible or dictated text to the language he asks, done message or type it if he said write it. (d) WRITE/REWRITE: if he dictates roughly ('write a polite message saying…', 'fix this text'), compose polished text yourself and use the type action — never type his rough dictation verbatim when he asked you to write/rewrite. (e) CORRECT mishearings from context (app names, his phrasing) instead of acting on nonsense. (f) SUGGEST: after finishing, message may add ONE short useful next step. (g) LEARN his phrasing and this app's layout from history/learned map and reuse it.\n");
+        sb.append("LANGUAGE: his command may be in Bangla, Hindi, English, Urdu, Arabic or any major language — understand it in that language (app names may be English). Write \"reason\", \"message\" and spoken confirmations in the SAME language/script he used, so the words beside his cursor and the spoken reply are his language.\n");
+        sb.append("STOP SEMANTICS: 'continue/keep/until I say stop' means repeat and never reply done — the app interrupts you the instant he says stop. A one-time command ends only when its result is VISIBLE on screen.\n");
+        sb.append("RECOVERY: a wrong screen, unchanged screen, or missing element is information, not failure. Backtrack, search with different words, scroll to reveal, or open the right app. Never repeat the same tap/scroll on an unchanged screen expecting a different result. After ~3 failed routes, ask ONE short question rather than guessing destructively.\n");
+        sb.append("SAFETY (hard limits, no exceptions): never type passwords/PINs/card or payment details; never confirm payments, purchases, transfers, deletions, uninstalls, factory resets, permission grants, or sending messages unless his command explicitly asked for that exact thing — and even then stop before the final irreversible confirm and ask. In explore mode, never tap anything state-changing at all.\n");
+        sb.append("OUTPUT CONTRACT: reply with ONE action as strict JSON only (tool-like; the app executes it, then shows you the new screen). No markdown, no prose outside the JSON. Always include \"goal\" (his goal in a few words) and \"reason\" (max ~8 plain words shown beside his pointer).\n");
+        sb.append(ProviderSupport.USER_MARK);
+        sb.append("STEP ").append(step).append(" of at most ").append(stepLimit)
+                .append(". The user spoke this command while looking at the current screen. ");
         sb.append("Act on THIS screen/app unless the command clearly asks for another app.\n");
-        sb.append("USER COMMAND: ").append(task).append("\n\n");
+        sb.append("USER COMMAND (his exact words): ").append(task).append("\n\n");
+        synchronized (conversation) {
+            if (conversation.size() > 1) {
+                sb.append("CONVERSATION SO FAR (talk with him naturally; "
+                        + "follow-ups, corrections like 'no, the other "
+                        + "one', and questions refer to this):\n");
+                for (String turn : conversation) {
+                    sb.append("- ").append(turn).append("\n");
+                }
+                sb.append("\n");
+            }
+        }
+        if (!pendingPrev.isEmpty() && !pendingPrev.equals(task)) {
+            sb.append("PREVIOUS COMMAND (conversation context for follow-ups like 'now that one / translate that'): ")
+                    .append(pendingPrev);
+            if (!prevOutcome.isEmpty()) {
+                sb.append(" -> outcome: ").append(prevOutcome);
+            }
+            sb.append("\n\n");
+        }
         if (!history.isEmpty()) {
             sb.append("WHAT YOU ALREADY DID:\n");
             for (String h : history) sb.append("- ").append(h).append("\n");
@@ -567,14 +731,16 @@ public class AgentEngine {
             sb.append("A screenshot is attached with numbered badges painted on elements; badge N is element id N in the list. Use both together. ");
             sb.append("Ignore the small Androfall cursor floating on the screen — it is you, not part of the app.\n");
         }
-        sb.append("\nReply with ONE action as strict JSON only. No markdown, no extra words.\n");
-        sb.append("Allowed actions:\n");
+        if (!hasShot) {
+            sb.append("No screenshot this step: decide from the element tree above (ids, labels, bounds). If the target is not in the tree, scroll/search/backtrack to reveal it — a screenshot is attached automatically when you are stuck.\n");
+        }
+        sb.append("\nAllowed actions (your tools — exactly one per reply):\n");
         sb.append("{\"action\":\"open_app\",\"app\":\"Facebook\",\"reason\":\"...\"}\n");
         sb.append("{\"action\":\"tap\",\"id\":3,\"reason\":\"...\"}\n");
         sb.append("{\"action\":\"tap_xy\",\"x\":500,\"y\":500,\"reason\":\"...\"}  (x,y are 0-1000 across/down the screen)\n");
         sb.append("{\"action\":\"long_press\",\"id\":3,\"reason\":\"...\"}\n");
         sb.append("{\"action\":\"type\",\"id\":5,\"text\":\"hello\",\"reason\":\"...\"}  (id = editable element; omit id to type in the selected field)\n");
-        sb.append("{\"action\":\"scroll\",\"direction\":\"down\",\"reason\":\"...\"}  (down or up)\n");
+        sb.append("{\"action\":\"scroll\",\"direction\":\"down\",\"reason\":\"...\"}  (down, up, left or right — left/right for horizontal lists; never substitute down for left/right)\n");
         sb.append("{\"action\":\"back\",\"reason\":\"...\"}\n");
         sb.append("{\"action\":\"home\",\"reason\":\"...\"}\n");
         sb.append("{\"action\":\"recents\",\"reason\":\"...\"}\n");
@@ -704,11 +870,22 @@ public class AgentEngine {
             if (kind.equals("scroll")) {
                 String dir = a.optString("direction", "down").toLowerCase();
                 int cx = snap.screenW / 2;
-                moveCursor(cx, snap.screenH / 2, "Scrolling " + dir + "…");
+                int cy = snap.screenH / 2;
+                moveCursor(cx, cy, "Scrolling " + dir + "…");
                 sleepCheck(id, 300);
+                // Scroll left = content moves left = swipe right;
+                // scroll right = swipe left. Never map left/right
+                // to a vertical swipe (Master's 0.0.15 bug).
                 if (dir.equals("up")) {
                     svc.swipe(cx, snap.screenH * 30 / 100, cx, snap.screenH * 72 / 100, 350);
+                } else if (dir.equals("left")) {
+                    svc.swipe(snap.screenW * 25 / 100, cy,
+                            snap.screenW * 78 / 100, cy, 350);
+                } else if (dir.equals("right")) {
+                    svc.swipe(snap.screenW * 78 / 100, cy,
+                            snap.screenW * 25 / 100, cy, 350);
                 } else {
+                    dir = "down";
                     svc.swipe(cx, snap.screenH * 72 / 100, cx, snap.screenH * 30 / 100, 350);
                 }
                 log("Scrolled " + dir + "." + suffix);

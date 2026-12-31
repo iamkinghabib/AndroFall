@@ -567,6 +567,87 @@ public final class Ui {
      * pause/check/! glyphs by state. Drawn in a larger canvas so
      * rings/glow are not clipped (scale = width/44, body offset 8).
      */
+
+    /**
+     * Freefall-style listening waveform: 5 bars before the cursor
+     * text. Listening = bars dance with the real mic level (blue);
+     * thinking/working = slow purple pulse; speaking/replying =
+     * fast green wave; paused = flat grey. Clear at a glance.
+     */
+    public static class WaveformView extends View {
+        public static final int LISTENING = 0, THINKING = 1,
+                SPEAKING = 2, PAUSED = 3;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int state = PAUSED;
+        private float level = 0f;
+        private long started = System.currentTimeMillis();
+
+        public WaveformView(Context c) { super(c); }
+
+        public void setState(int s) {
+            if (state != s) { state = s; started = System.currentTimeMillis(); }
+            invalidate();
+        }
+
+        public void setLevel(float l) {
+            level = Math.max(0f, Math.min(1f, l));
+            if (state == LISTENING) invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            int color = state == LISTENING ? 0xFF5B8CFF
+                    : state == THINKING ? 0xFFB07CFF
+                    : state == SPEAKING ? 0xFF3DDC97 : 0xFF8A93A6;
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.FILL);
+            float t = (System.currentTimeMillis() - started) / 1000f;
+            int bars = 5;
+            float bw = dp(getContext(), 3);
+            float gap = dp(getContext(), 2);
+            float total = bars * bw + (bars - 1) * gap;
+            float x = (w - total) / 2f;
+            for (int i = 0; i < bars; i++) {
+                float amp;
+                if (state == LISTENING) {
+                    float wave = 0.55f + 0.45f * (float) Math.sin(
+                            t * 9 + i * 1.3);
+                    amp = 0.15f + level * wave;
+                } else if (state == THINKING) {
+                    amp = 0.35f + 0.3f * (float) Math.sin(t * 3.2 + i * 0.9);
+                } else if (state == SPEAKING) {
+                    amp = 0.45f + 0.5f * Math.abs((float) Math.sin(
+                            t * 11 + i * 1.7));
+                } else {
+                    amp = 0.12f;
+                }
+                float bh = Math.max(dp(getContext(), 3),
+                        Math.min(1f, amp) * h);
+                float top = (h - bh) / 2f;
+                canvas.drawRoundRect(x, top, x + bw, top + bh,
+                        bw / 2f, bw / 2f, paint);
+                x += bw + gap;
+            }
+            if (state != PAUSED) postInvalidateDelayed(70);
+        }
+    }
+
+    /** Frosted liquid-glass panel: translucent gradient + bright rim.
+     *  Pair with window blur-behind where the OS supports it. */
+    public static android.graphics.drawable.GradientDrawable glass(
+            Context c) {
+        android.graphics.drawable.GradientDrawable g =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable
+                                .Orientation.TOP_BOTTOM,
+                        new int[]{0x40FFFFFF, 0x26243A6E, 0x33141B3D});
+        g.setCornerRadius(dp(c, 24));
+        g.setStroke(Math.max(1, dp(c, 1)), 0x66FFFFFF);
+        return g;
+    }
+
     public static class CursorView extends View {
         public static final int IDLE = 0, LISTENING = 1, WORKING = 2,
                 PAUSED = 3, DONE = 4, ERROR = 5;

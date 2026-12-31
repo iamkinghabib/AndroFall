@@ -5,12 +5,14 @@ import java.util.List;
 /**
  * The "brain" behind Androfall: whatever AI model decides the next action.
  *
- * This build ships ONE provider — Google Gemini — and the setup UI only
- * offers Gemini models. The interface exists so a later version can add
- * other providers (OpenAI, Claude, local models, ...) the way desktop
- * Androfall does, without touching the agent loop, overlay, or voice code.
- * To add one: implement this interface, register it where OverlayService
- * picks the provider, and add its models to the picker. Nothing else changes.
+ * Many providers ship (Gemini, Claude, ChatGPT/OpenAI-compatible and
+ * more); whichever API/model the user adds, its FULL brain is used the
+ * same way: AgentEngine builds one rich provider-agnostic planner
+ * prompt (system instructions + per-step context), each client sends
+ * the system part through that provider's real system channel, streams
+ * where supported, uses vision when a screenshot is attached, and
+ * falls back to the accessibility tree for text-only models. Never
+ * dumb the prompt down for a weaker model.
  */
 public interface BrainProvider {
 

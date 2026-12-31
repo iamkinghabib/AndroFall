@@ -760,8 +760,75 @@ public final class Store {
         return prefBool(c, "assistive_tolerance", false);
     }
 
+    /** Speak replies aloud (Freefall-style toggle). Live translate
+     *  always speaks when commanded, regardless of this. */
+    public static boolean speakReplies(Context c) {
+        return prefBool(c, "speak_replies", true);
+    }
+
+    /** Mode (Freefall-style): drive / guide / dryrun / background. */
+    public static String mode(Context c) {
+        return c == null ? "drive" : prefs(c).getString("mode", "drive");
+    }
+
+    public static void setMode(Context c, String m) {
+        if (c != null) prefs(c).edit().putString("mode", m).apply();
+    }
+
     public static boolean speakStatus(Context c) {
         return prefBool(c, "speak_status", false);
+    }
+
+    /**
+     * Speaking language: "auto" (default) or a code below. Bangla,
+     * Hindi, English first (Master is a Bangla speaker), then every
+     * language the brain's speech-to-text + planner can handle.
+     * On-device Vosk is English-only — other languages are heard by
+     * the brain STT, never claimed as on-device.
+     */
+    public static final String[][] LANGUAGES = {
+            {"auto", "Auto-detect"},
+            {"bn", "Bangla \u09ac\u09be\u0982\u09b2\u09be"},
+            {"hi", "Hindi \u0939\u093f\u0928\u094d\u0926\u0940"},
+            {"en", "English"},
+            {"ur", "Urdu \u0627\u0631\u062f\u0648"},
+            {"ar", "Arabic \u0627\u0644\u0639\u0631\u0628\u064a\u0629"},
+            {"es", "Spanish Espa\u00f1ol"}, {"fr", "French Fran\u00e7ais"},
+            {"de", "German Deutsch"}, {"pt", "Portuguese Portugu\u00eas"},
+            {"ru", "Russian \u0420\u0443\u0441\u0441\u043a\u0438\u0439"},
+            {"zh", "Chinese \u4e2d\u6587"}, {"ja", "Japanese \u65e5\u672c\u8a9e"},
+            {"ko", "Korean \ud55c\uad6d\uc5b4"}, {"tr", "Turkish T\u00fcrk\u00e7e"},
+            {"id", "Indonesian Bahasa Indonesia"},
+            {"ms", "Malay Bahasa Melayu"},
+            {"ta", "Tamil \u0ba4\u0bae\u0bbf\u0bb4\u0bcd"},
+            {"te", "Telugu \u0c24\u0c46\u0c32\u0c41\u0c17\u0c41"},
+            {"mr", "Marathi \u092e\u0930\u093e\u0920\u0940"},
+            {"pa", "Punjabi \u0a2a\u0a70\u0a1c\u0a3e\u0a2c\u0a40"},
+            {"gu", "Gujarati \u0a97\u0ac1\u0a9c\u0ab0\u0abe\u0aa4\u0ac0"},
+            {"kn", "Kannada \u0c95\u0ca8\u0ccd\u0ca8\u0ca1"},
+            {"ml", "Malayalam \u0d2e\u0d32\u0d2f\u0d3e\u0d33\u0d02"},
+            {"it", "Italian Italiano"}, {"nl", "Dutch Nederlands"},
+            {"pl", "Polish Polski"},
+            {"vi", "Vietnamese Ti\u1ebfng Vi\u1ec7t"},
+            {"th", "Thai \u0e44\u0e17\u0e22"},
+            {"fa", "Persian \u0641\u0627\u0631\u0633\u06cc"},
+            {"ps", "Pashto \u067e\u069a\u062a\u0648"},
+    };
+
+    public static String language(Context c) {
+        return c == null ? "auto"
+                : prefs(c).getString("language", "auto");
+    }
+
+    public static void setLanguage(Context c, String code) {
+        if (c != null) prefs(c).edit()
+                .putString("language", code == null ? "auto" : code).apply();
+    }
+
+    public static String languageDisplay(Context c) {
+        String code = language(c);
+        for (String[] l : LANGUAGES) if (l[0].equals(code)) return l[1];
+        return "Auto-detect";
     }
 
     public static boolean highContrast(Context c) {

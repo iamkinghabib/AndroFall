@@ -151,11 +151,11 @@ public class MainActivity extends Activity implements LogBook.Listener {
     // bottom nav, animated indicator, page transitions and staggered
     // entrances. Androfall identity throughout.
 
-    // Bottom nav order (Master's): Setup, Activity, Home, Model, About.
+    // Bottom nav order (Master's): Setup, Activity, Home, Model, Options.
     private static final int PAGE_SETUP = 0, PAGE_ACTIVITY = 1,
-            PAGE_HOME = 2, PAGE_MODEL = 3, PAGE_ABOUT = 4;
+            PAGE_HOME = 2, PAGE_MODEL = 3, PAGE_OPTIONS = 4;
     private static final String[] PAGE_NAMES =
-            {"Setup", "Activity", "Home", "Model", "About"};
+            {"Setup", "Activity", "Home", "Model", "Options"};
     private static final int[] PAGE_ICONS = {
             Ui.NavIconView.SETUP, Ui.NavIconView.ACTIVITY,
             Ui.NavIconView.HOME, Ui.NavIconView.MODEL,
@@ -198,8 +198,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
             public View build() { return modelPage(); } });
         pages[PAGE_ACTIVITY] = safePage(new PageBuilder() {
             public View build() { return activityPage(); } });
-        pages[PAGE_ABOUT] = safePage(new PageBuilder() {
-            public View build() { return aboutPage(); } });
+        pages[PAGE_OPTIONS] = safePage(new PageBuilder() {
+            public View build() { return optionsPage(); } });
         for (View page : pages) {
             page.setVisibility(View.GONE);
             pageHost.addView(page, new FrameLayout.LayoutParams(
@@ -237,8 +237,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
-        content.setPadding(Ui.dp(this, 22), Ui.dp(this, 26),
-                Ui.dp(this, 22), Ui.dp(this, 24));
+        content.setPadding(Ui.dp(this, 20), Ui.dp(this, 24),
+                Ui.dp(this, 20), Ui.dp(this, 24));
         scroll.addView(content, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT,
                 ScrollView.LayoutParams.MATCH_PARENT));
@@ -334,7 +334,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
         startButton.setBackground(Ui.ripple(Ui.accentGradient(20, this),
                 0x33FFFFFF));
         Ui.pressable(startButton);
-        Ui.margins(startButton, 0, Ui.dp(this, 18), 0, 0);
+        startButton.setMinHeight(Ui.dp(this, 58));
+        Ui.margins(startButton, 0, Ui.dp(this, 16), 0, Ui.dp(this, 4));
         startButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -352,7 +353,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
         stopButton.setBackground(Ui.ripple(
                 Ui.rounded(Ui.CARD, Ui.STROKE, 16, this), 0x22FFFFFF));
         Ui.pressable(stopButton);
-        Ui.margins(stopButton, 0, Ui.dp(this, 12), 0, 0);
+        stopButton.setMinHeight(Ui.dp(this, 54));
+        Ui.margins(stopButton, 0, Ui.dp(this, 16), 0, Ui.dp(this, 4));
         stopButton.setVisibility(View.GONE);
         stopButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -371,28 +373,6 @@ public class MainActivity extends Activity implements LogBook.Listener {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        // Pause for banking: one tap stops cursor + listening and
-        // turns Androfall's Accessibility off, so a banking app that
-        // blocks while accessibility is active can open. Resume is
-        // Start -> Setup -> Accessibility on again.
-        bankButton = Ui.text(this, "Pause for banking", 15, Ui.TEXT_2,
-                Ui.fontMedium());
-        bankButton.setGravity(Gravity.CENTER);
-        bankButton.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
-        bankButton.setBackground(Ui.ripple(
-                Ui.rounded(Ui.CARD, Ui.STROKE, 16, this), 0x22FFFFFF));
-        Ui.pressable(bankButton);
-        Ui.margins(bankButton, 0, Ui.dp(this, 12), 0, 0);
-        bankButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pauseForBanking();
-            }
-        });
-        page.addView(bankButton, Ui.lp(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-
         return pageScroll(page, false);
     }
 
@@ -401,7 +381,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         addFull(page, pageHeader("Setup", ""));
         addFull(page, setupKeyCard());
         LinearLayout permWrap = Ui.col(this);
-        Ui.margins(permWrap, 0, Ui.dp(this, 14), 0, 0);
+        Ui.margins(permWrap, 0, Ui.dp(this, 16), 0, 0);
         addFull(permWrap, permissionsCard());
         addFull(page, permWrap);
         btnStartNoKey = Ui.text(this, "Start without API key (local commands)",
@@ -411,15 +391,11 @@ public class MainActivity extends Activity implements LogBook.Listener {
         btnStartNoKey.setBackground(Ui.ripple(
                 Ui.rounded(Ui.CARD, Ui.STROKE, 16, this), 0x22FFFFFF));
         Ui.pressable(btnStartNoKey);
-        Ui.margins(btnStartNoKey, 0, Ui.dp(this, 14), 0, 0);
+        Ui.margins(btnStartNoKey, 0, Ui.dp(this, 16), 0, 0);
         btnStartNoKey.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { startWithoutKey(); }
         });
         addFull(page, btnStartNoKey);
-        LinearLayout a11yWrap = Ui.col(this);
-        Ui.margins(a11yWrap, 0, Ui.dp(this, 14), 0, 0);
-        addFull(a11yWrap, accessibilityCard());
-        addFull(page, a11yWrap);
         return pageScroll(page);
     }
 
@@ -440,13 +416,45 @@ public class MainActivity extends Activity implements LogBook.Listener {
         help.setLineSpacing(Ui.dp(this, 3), 1f);
         Ui.margins(help, 0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
         addFull(c, help);
+        final TextView langBtn = actionButton(
+                "Speaking language: " + Store.languageDisplay(this));
+        langBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final String[] names = new String[Store.LANGUAGES.length];
+                int sel = 0;
+                for (int i = 0; i < Store.LANGUAGES.length; i++) {
+                    names[i] = Store.LANGUAGES[i][1];
+                    if (Store.LANGUAGES[i][0].equals(
+                            Store.language(MainActivity.this))) sel = i;
+                }
+                new android.app.AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Speaking language")
+                        .setSingleChoiceItems(names, sel,
+                                new android.content.DialogInterface
+                                        .OnClickListener() {
+                            @Override public void onClick(
+                                    android.content.DialogInterface d, int w) {
+                                Store.setLanguage(MainActivity.this,
+                                        Store.LANGUAGES[w][0]);
+                                langBtn.setText("Speaking language: "
+                                        + Store.LANGUAGES[w][1]);
+                                d.dismiss();
+                            }
+                        }).show();
+            }
+        });
+        addFull(c, langBtn);
+        TextView langHelp = Ui.text(this,
+                "Bangla, Hindi, English and many more. On-device "
+                        + "listening is English only; other languages "
+                        + "are heard by your AI brain (needs its key).",
+                13, Ui.TEXT_2, Ui.font(false));
+        Ui.margins(langHelp, 0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+        addFull(c, langHelp);
         addFull(c, toggleRow("Steady pointer (tremor-friendly)",
                 "Longer pauses, slower continuous actions — drift "
                         + "never cancels your command.",
                 "assistive_tolerance"));
-        addFull(c, toggleRow("Speak status aloud",
-                "Queued / guide status spoken, not only shown.",
-                "speak_status"));
         addFull(c, toggleRow("High contrast labels",
                 "Stronger label contrast beside the pointer.",
                 "high_contrast"));
@@ -535,6 +543,11 @@ public class MainActivity extends Activity implements LogBook.Listener {
 
     private LinearLayout toggleRow(String title, String sub,
                                    final String prefKey) {
+        return toggleRow(title, sub, prefKey, false);
+    }
+
+    private LinearLayout toggleRow(String title, String sub,
+                                   final String prefKey, boolean def) {
         LinearLayout row = Ui.row(this);
         row.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
         LinearLayout texts = Ui.col(this);
@@ -547,7 +560,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
         row.addView(texts, Ui.lp(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         final Craft.SquashToggle toggle = new Craft.SquashToggle(this);
-        toggle.setOn(Store.prefBool(this, prefKey, false), false);
+        toggle.setOn(Store.prefBool(this, prefKey, def), false);
         toggle.setOnToggle(new Runnable() {
             @Override public void run() {
                 Store.setPrefBool(MainActivity.this, prefKey,
@@ -643,9 +656,79 @@ public class MainActivity extends Activity implements LogBook.Listener {
         return pageScroll(page);
     }
 
-    private View aboutPage() {
+    private View optionsPage() {
         LinearLayout page = Ui.col(this);
-        addFull(page, pageHeader("About", ""));
+        addFull(page, pageHeader("Options", ""));
+        LinearLayout c = card();
+        final TextView bank = actionButton("Pause for banking");
+        bank.setMinHeight(Ui.dp(this, 54));
+        bank.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pauseForBanking(); }
+        });
+        addFull(c, bank);
+        TextView bankHelp = Ui.text(this,
+                "Stops cursor + listening and turns Accessibility off "
+                        + "so your banking app can open.",
+                13, Ui.TEXT_2, Ui.font(false));
+        Ui.margins(bankHelp, 0, Ui.dp(this, 6), 0, Ui.dp(this, 14));
+        addFull(c, bankHelp);
+        final TextView modeBtn = actionButton("Mode: " + modeLabel());
+        modeBtn.setMinHeight(Ui.dp(this, 54));
+        modeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final String[] modes = {"drive", "guide", "dryrun", "background"};
+                final String[] names = {"Drive — do it for me",
+                        "Guide — show me, never click",
+                        "Dry-run — say what you would do, do nothing",
+                        "Background — work without the cursor"};
+                int sel = 0;
+                for (int i = 0; i < modes.length; i++) {
+                    if (modes[i].equals(Store.mode(MainActivity.this))) sel = i;
+                }
+                new android.app.AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Mode")
+                        .setSingleChoiceItems(names, sel,
+                                new android.content.DialogInterface.OnClickListener() {
+                            @Override public void onClick(
+                                    android.content.DialogInterface d, int w) {
+                                Store.setMode(MainActivity.this, modes[w]);
+                                modeBtn.setText("Mode: " + modeLabel());
+                                d.dismiss();
+                            }
+                        }).show();
+            }
+        });
+        addFull(c, modeBtn);
+        Ui.margins(modeBtn, 0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+        addFull(c, toggleRow("Speak replies",
+                "Replies spoken aloud on-device. Live translate "
+                        + "always speaks when you command it.",
+                "speak_replies", true));
+        addFull(c, toggleRow("Speak status aloud",
+                "Queued / guide status spoken, not only shown.",
+                "speak_status"));
+        addFull(page, c);
+        LinearLayout a11yWrap = Ui.col(this);
+        Ui.margins(a11yWrap, 0, Ui.dp(this, 16), 0, 0);
+        addFull(a11yWrap, accessibilityCard());
+        addFull(page, a11yWrap);
+        LinearLayout aboutHead = Ui.col(this);
+        Ui.margins(aboutHead, 0, Ui.dp(this, 22), 0, 0);
+        addFull(aboutHead, pageHeader("About", ""));
+        addFull(page, aboutHead);
+        aboutContent(page);
+        return pageScroll(page);
+    }
+
+    private String modeLabel() {
+        String m = Store.mode(this);
+        if (m.equals("guide")) return "Guide";
+        if (m.equals("dryrun")) return "Dry-run";
+        if (m.equals("background")) return "Background";
+        return "Drive";
+    }
+
+    private void aboutContent(LinearLayout page) {
 
         // Creator first, prominent.
         addFull(page, sectionTitle("Creator"));
@@ -731,7 +814,6 @@ public class MainActivity extends Activity implements LogBook.Listener {
         Ui.margins(aboutBody, 0, Ui.dp(this, 8), 0, 0);
         addFull(about, aboutBody);
         addFull(page, about);
-        return pageScroll(page);
     }
 
     /** One tappable credit row: name, what we took, opens the link. */
@@ -793,8 +875,9 @@ public class MainActivity extends Activity implements LogBook.Listener {
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             navIcons[i] = new Ui.NavIconView(this, PAGE_ICONS[i]);
             navIcons[i].setSelectedAmount(i == currentPage ? 1f : 0f);
-            item.addView(navIcons[i], Ui.lp(Ui.dp(this, 26), Ui.dp(this, 26)));
-            navLabels[i] = Ui.text(this, PAGE_NAMES[i], 11,
+            item.setMinimumHeight(Ui.dp(this, 56));
+            item.addView(navIcons[i], Ui.lp(Ui.dp(this, 24), Ui.dp(this, 24)));
+            navLabels[i] = Ui.text(this, PAGE_NAMES[i], 12,
                     i == currentPage ? Ui.ACCENT : Ui.TEXT_3, Ui.fontMedium());
             Ui.margins(navLabels[i], 0, Ui.dp(this, 3), 0, 0);
             item.addView(navLabels[i]);
@@ -928,9 +1011,9 @@ public class MainActivity extends Activity implements LogBook.Listener {
 
     private LinearLayout card() {
         LinearLayout c = Ui.col(this);
-        c.setBackground(Ui.rounded(Ui.CARD, Ui.STROKE, 24, this));
+        c.setBackground(Ui.rounded(Ui.CARD, Ui.STROKE, 20, this));
         c.setPadding(Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20));
-        c.setElevation(Ui.dp(this, 6)); // soft shadow, premium depth
+        c.setElevation(Ui.dp(this, 3)); // M3 elevated card, soft depth
         return c;
     }
 
@@ -1442,7 +1525,8 @@ public class MainActivity extends Activity implements LogBook.Listener {
     private TextView actionButton(String text) {
         TextView b = Ui.text(this, text, 14, Ui.ACCENT, Ui.fontMedium());
         b.setGravity(Gravity.CENTER);
-        b.setPadding(Ui.dp(this, 16), Ui.dp(this, 9), Ui.dp(this, 16), Ui.dp(this, 9));
+        b.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
+        b.setMinHeight(Ui.dp(this, 48)); // M3 minimum touch target
         b.setBackground(Ui.ripple(
                 Ui.rounded(0x335B6CFF, 0x665B6CFF, 999, this), 0x33FFFFFF));
         Ui.pressable(b); // magnetic lean + haptic
@@ -1668,7 +1752,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
                 "Androfall hit a problem opening, but it did not crash. "
                         + "Send Master/Muse this error:\n\n" + t,
                 15, Ui.TEXT_2, Ui.font(false));
-        Ui.margins(msg, 0, Ui.dp(this, 14), 0, 0);
+        Ui.margins(msg, 0, Ui.dp(this, 16), 0, 0);
         addFull(root, msg);
         setContentView(root);
     }
@@ -1681,87 +1765,104 @@ public class MainActivity extends Activity implements LogBook.Listener {
         }
     }
 
+    // onResume fires before the posted buildUi() runs, and a page that
+    // failed to build (safePage fallback) leaves its views null — so
+    // every page view here is null-guarded. 0.0.15 crashed exactly
+    // there: checkKey.setDone on null at refreshInner from onResume.
     private void refreshInner() {
         java.util.List<Store.ApiEntry> working =
                 Health.rankedWorkingEntries(this);
         Store.ApiEntry active = Store.activeEntry(this);
         boolean hasKey = !working.isEmpty();
-        checkKey.setDone(hasKey);
-        if (keyStatusOverride != null) {
-            keyStatus.setText(keyStatusOverride);
-            keyStatus.setTextColor(keyStatusColorOverride);
-        } else {
-            keyStatus.setText("");
+        if (checkKey != null) checkKey.setDone(hasKey);
+        if (keyStatus != null) {
+            if (keyStatusOverride != null) {
+                keyStatus.setText(keyStatusOverride);
+                keyStatus.setTextColor(keyStatusColorOverride);
+            } else {
+                keyStatus.setText("");
+            }
         }
-        btnTestKey.setVisibility(View.VISIBLE);
+        if (btnTestKey != null) btnTestKey.setVisibility(View.VISIBLE);
         if (apiSkeleton != null) {
             apiSkeleton.setVisibility(testingKey ? View.VISIBLE : View.GONE);
         }
         if (active != null && hasKey) {
-            modelName.setText(Store.providerDisplay(active.provider) + " · "
+            if (modelName != null) modelName.setText(Store.providerDisplay(active.provider) + " · "
                     + (active.modelDisplay == null
                             || active.modelDisplay.isEmpty()
                             ? active.model : active.modelDisplay));
-            modelSub.setText("Tap to choose model · "
+            if (modelSub != null) modelSub.setText("Tap to choose model · "
                     + Health.healthLabel(this, active) + " · "
                     + (Store.visionCapable(active.provider, active.model)
                             ? "vision" : "text only"));
         } else {
-            modelName.setText("No working API yet");
-            modelSub.setText("Paste a key above — models show after it works");
+            if (modelName != null) modelName.setText("No working API yet");
+            if (modelSub != null) modelSub.setText(
+                    "Paste a key above — models show after it works");
         }
         rebuildApiList();
 
         boolean access = accessibilityOn();
-        checkAccess.setDone(access);
-        btnAccess.setVisibility(access ? View.GONE : View.VISIBLE);
+        if (checkAccess != null) checkAccess.setDone(access);
+        if (btnAccess != null) btnAccess.setVisibility(access ? View.GONE : View.VISIBLE);
         boolean overlay = Settings.canDrawOverlays(this);
-        checkOverlay.setDone(overlay);
-        btnOverlay.setVisibility(overlay ? View.GONE : View.VISIBLE);
+        if (checkOverlay != null) checkOverlay.setDone(overlay);
+        if (btnOverlay != null) btnOverlay.setVisibility(overlay ? View.GONE : View.VISIBLE);
         boolean mic = micOn();
-        checkMic.setDone(mic);
-        btnMic.setVisibility(mic ? View.GONE : View.VISIBLE);
+        if (checkMic != null) checkMic.setDone(mic);
+        if (btnMic != null) btnMic.setVisibility(mic ? View.GONE : View.VISIBLE);
         boolean notif = notifOn();
-        checkNotif.setDone(notif);
-        btnNotif.setVisibility(notif ? View.GONE : View.VISIBLE);
+        if (checkNotif != null) checkNotif.setDone(notif);
+        if (btnNotif != null) btnNotif.setVisibility(notif ? View.GONE : View.VISIBLE);
 
         // Re-checked on every resume: returning from Settings ticks
         // the step the moment it is actually done.
         boolean battery = batteryDone();
-        checkBattery.setDone(battery);
-        btnBattery.setVisibility(battery ? View.GONE : View.VISIBLE);
-        btnBattery.setText(visitedStep("battery") ? "I allowed it" : "Allow");
+        if (checkBattery != null) checkBattery.setDone(battery);
+        if (btnBattery != null) {
+            btnBattery.setVisibility(battery ? View.GONE : View.VISIBLE);
+            btnBattery.setText(visitedStep("battery") ? "I allowed it" : "Allow");
+        }
         if (toggleBattery != null) toggleBattery.setOn(battery, false);
         boolean autostart = autostartDone();
         if (toggleAutostart != null) {
             toggleAutostart.setOn(autostart, false);
         }
-        checkAutostart.setDone(autostart);
-        btnAutostart.setVisibility(autostart ? View.GONE : View.VISIBLE);
-        btnAutostart.setText(visitedStep("autostart") ? "I allowed it" : "Open");
+        if (checkAutostart != null) checkAutostart.setDone(autostart);
+        if (btnAutostart != null) {
+            btnAutostart.setVisibility(autostart ? View.GONE : View.VISIBLE);
+            btnAutostart.setText(visitedStep("autostart") ? "I allowed it" : "Open");
+        }
 
         String missing = firstMissing();
         boolean ready = missing == null;
-        startButton.setAlpha(ready ? 1f : 0.45f);
-        if (OverlayService.running) {
-            startButton.setVisibility(View.GONE);
-            stopButton.setVisibility(View.VISIBLE);
-        } else {
-            startButton.setVisibility(View.VISIBLE);
-            startButton.setText("Start");
-            stopButton.setVisibility(View.GONE);
+        if (startButton != null) {
+            startButton.setAlpha(ready ? 1f : 0.45f);
+            if (OverlayService.running) {
+                startButton.setVisibility(View.GONE);
+            } else {
+                startButton.setVisibility(View.VISIBLE);
+                startButton.setText("Start");
+            }
+        }
+        if (stopButton != null) {
+            stopButton.setVisibility(OverlayService.running
+                    ? View.VISIBLE : View.GONE);
         }
         if (homeDrop != null) {
             homeDrop.setListening(OverlayService.running);
-            homeStatus.setText(OverlayService.running
+            if (homeStatus != null) homeStatus.setText(OverlayService.running
                     ? "Androfall is listening"
                     : ready ? "Tap to start"
                     : "Setup first");
         }
         if (checkSetupKey != null) {
             checkSetupKey.setDone(hasKey);
-            btnSetupKey.setText(hasKey ? "Change" : "Add key");
-            setupKeySub.setText(!hasKey
+            if (btnSetupKey != null) {
+                btnSetupKey.setText(hasKey ? "Change" : "Add key");
+            }
+            if (setupKeySub != null) setupKeySub.setText(!hasKey
                     ? "Paste any API key — Androfall detects it, then "
                             + "shows its models."
                     : Store.providerDisplay(active.provider) + " works · "
@@ -1800,6 +1901,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
     }
 
     private void renderLog() {
+        if (logView == null) return;
         List<String> lines = LogBook.lines();
         if (lines.isEmpty()) {
             logView.setText("Nothing yet.");
@@ -2011,7 +2113,7 @@ public class MainActivity extends Activity implements LogBook.Listener {
                                     ranked.get(0).id, ranked.get(0).displayName);
                             e = Store.activeEntry(MainActivity.this);
                         }
-                        keyField.setText("");
+                        if (keyField != null) keyField.setText("");
                         if (baseUrlField != null) baseUrlField.setText("");
                         if (btnTestKey != null) {
                             btnTestKey.setResult("Key works ✓ "

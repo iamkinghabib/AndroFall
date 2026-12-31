@@ -65,6 +65,8 @@ public final class VoskStt {
             "all apps", "show all apps", "open all apps",
             "open drive", "open google drive",
             "scroll down", "scroll up", "scroll", "swipe up", "swipe down",
+            "scroll left", "scroll right", "scroll to the left side",
+            "scroll to the right side", "swipe left", "swipe right",
             "page down", "page up", "again", "a little more", "more",
             "keep scrolling", "continue",
             "stop", "stop listening", "pause listening", "stop freefall",

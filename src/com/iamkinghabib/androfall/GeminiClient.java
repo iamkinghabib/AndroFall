@@ -204,15 +204,16 @@ public class GeminiClient implements BrainProvider {
         Result blocked = gateBlocked(apiKey);
         if (blocked != null) return blocked;
         try {
+            String[] split = ProviderSupport.splitSystem(prompt);
             JSONArray parts = new JSONArray();
-            parts.put(new JSONObject().put("text", prompt));
+            parts.put(new JSONObject().put("text", split[1]));
             if (jpegBase64 != null && !jpegBase64.isEmpty()) {
                 JSONObject inline = new JSONObject();
                 inline.put("mimeType", "image/jpeg");
                 inline.put("data", jpegBase64);
                 parts.put(new JSONObject().put("inlineData", inline));
             }
-            return generateWithFallback(apiKey, model, parts, true, false);
+            return generateWithFallback(apiKey, model, parts, true, false, split[0]);
         } catch (Exception e) {
             Result r = new Result();
             r.error = "Network problem talking to Gemini: " + e.getMessage();
@@ -233,11 +234,22 @@ public class GeminiClient implements BrainProvider {
         if (blocked != null) return blocked;
         try {
             JSONArray parts = new JSONArray();
-            String prompt = "Transcribe this English voice command exactly. The speaker "
-                    + "is close to the microphone giving a phone command. "
-                    + "If the audio is game/TV/music/background noise, "
-                    + "speech in another language, or no clear close "
-                    + "English speech, reply with nothing at all. "
+            String lang = context == null ? "auto" : Store.language(context);
+            String prompt = "Transcribe this voice command exactly, in the "
+                    + "language and script the speaker used — do NOT "
+                    + "translate. Supported: Bangla, Hindi, English, "
+                    + "Urdu, Arabic, Spanish, French, German, Portuguese, "
+                    + "Russian, Chinese, Japanese, Korean, Turkish, "
+                    + "Indonesian, Malay, Tamil, Telugu and other major "
+                    + "languages. "
+                    + ("auto".equals(lang)
+                        ? "Auto-detect the language. "
+                        : "The user chose " + Store.languageDisplay(context)
+                          + " — expect that language (app names may be English). ")
+                    + "The speaker is close to the microphone giving a "
+                    + "phone command. If the audio is game/TV/music/"
+                    + "background noise or no clear close speech, reply "
+                    + "with nothing at all. "
                     + "\"App drawer\" is a common command and is not the "
                     + "Drive app; \"open Drive\" is the Drive app. "
                     + "Transcript only, no quotes.";
@@ -252,7 +264,7 @@ public class GeminiClient implements BrainProvider {
             inline.put("mimeType", mimeType);
             inline.put("data", audioBase64);
             parts.put(new JSONObject().put("inlineData", inline));
-            Result r = generateWithFallback(apiKey, model, parts, false, true);
+            Result r = generateWithFallback(apiKey, model, parts, false, true, null);
             if (r.text != null) r.text = r.text.trim();
             return r;
         } catch (Exception e) {
@@ -269,7 +281,8 @@ public class GeminiClient implements BrainProvider {
      * The working model is remembered for the session.
      */
     private Result generateWithFallback(String apiKey, String model, JSONArray parts,
-                                        boolean wantJson, boolean fast) {
+                                        boolean wantJson, boolean fast,
+                                        String systemInstruction) {
         long fallbackStartedAt = System.currentTimeMillis();
         List<String> chain = chainFor(model);
         String firstTried = chain.isEmpty() ? model : chain.get(0);
@@ -286,7 +299,7 @@ public class GeminiClient implements BrainProvider {
             if (!fast && System.currentTimeMillis() - fallbackStartedAt > 40000) break;
             attempts++;
             String m = chain.get(i);
-            Result r = generate(apiKey, m, parts, wantJson, fast);
+            Result r = generate(apiKey, m, parts, wantJson, fast, systemInstruction);
             if (r.error == null) {
                 r.modelUsed = m;
                 boolean switched = !m.equals(firstTried);
@@ -324,7 +337,8 @@ public class GeminiClient implements BrainProvider {
     }
 
     private Result generate(String apiKey, String model, JSONArray parts,
-                            boolean wantJson, boolean fast) {
+                            boolean wantJson, boolean fast,
+                            String systemInstruction) {
         Result r = new Result();
         HttpURLConnection conn = null;
         try {
@@ -355,9 +369,17 @@ public class GeminiClient implements BrainProvider {
             content.put("parts", parts);
             JSONObject body = new JSONObject();
             body.put("contents", new JSONArray().put(content));
+            if (systemInstruction != null && !systemInstruction.isEmpty()) {
+                // Standing agent instructions go through Gemini's real
+                // system channel, same rich prompt every provider gets.
+                JSONObject sys = new JSONObject();
+                sys.put("parts", new JSONArray().put(
+                        new JSONObject().put("text", systemInstruction)));
+                body.put("systemInstruction", sys);
+            }
             JSONObject gen = new JSONObject();
             gen.put("temperature", wantJson ? 0.2 : 0.0);
-            gen.put("maxOutputTokens", wantJson ? 512 : 256);
+            gen.put("maxOutputTokens", wantJson ? 1024 : 256);
             if (wantJson) gen.put("responseMimeType", "application/json");
             body.put("generationConfig", gen);
 
@@ -399,7 +421,7 @@ public class GeminiClient implements BrainProvider {
                     // retry this same model uncompressed right away.
                     gzipUnsupported = true;
                     LogBook.add("Gemini refused a compressed request; retrying plain.");
-                    return generate(apiKey, model, parts, wantJson, fast);
+                    return generate(apiKey, model, parts, wantJson, fast, systemInstruction);
                 }
                 String[] mapped = describeHttp(code, resp);
                 r.shortError = mapped[0];

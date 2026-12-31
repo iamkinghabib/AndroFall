@@ -306,6 +306,84 @@ install over it.
 
 ## What's new in 0.0.15
 
+- **Fixed build (same 0.0.15, installs over):** opening Androfall
+  could crash (`CheckView.setDone` on null) because `onResume`
+  refreshed the pages before they were built — every page view in
+  refresh is now null-guarded. "Scroll to the left/right side" now
+  scrolls horizontally (it fell through to the planner, which only
+  knew down/up, and scrolled down); the planner itself now offers
+  left/right, must reason about goal + literal direction, a wrong
+  scroll direction is blocked and re-planned, and every action's
+  result is verified on the real screen (changed / did not change)
+  so the brain self-corrects. Whichever API/model the user adds,
+  its full brain is used the same way: one rich provider-agnostic
+  planner prompt (reasoning protocol, direction/stop semantics,
+  safety, recovery, history with result checks, learned map, screen
+  tree + screenshot, step budget) sent through each provider's real
+  system channel (Gemini `systemInstruction`, Claude `system`,
+  OpenAI-compatible system message), streaming with early action
+  execution (Claude now streams too), vision where available and an
+  automatic text-tree retry for text-only models. The prompt is
+  never dumbed down for a weaker model.
+- **Speaking language (Setup):** Auto-detect plus Bangla, Hindi,
+  English, Urdu, Arabic, Spanish, French, German, Portuguese,
+  Russian, Chinese, Japanese, Korean, Turkish, Indonesian, Malay,
+  Tamil, Telugu and more. On-device listening is English only
+  (said plainly in the app); other languages are heard by the
+  brain's speech-to-text in the spoken script, local stop/scroll/
+  home/back commands work in Bangla/Hindi/Urdu/Arabic, and status
+  + spoken replies come back in his language. The brain is also
+  used for screen questions, summarising/reading aloud,
+  translating, writing/rewriting dictated text, correcting
+  mishearings from context, conversation follow-ups, learned app
+  layout, next-step suggestions and error recovery — for every
+  provider, degrading honestly (text tree when a model has no
+  vision).
+- **Live translate + read aloud:** say "live translate this page"
+  (any language) on e.g. a Chinese website — screenshot +
+  accessibility text go to the brain, the cursor travels block by
+  block down the page with the translation beside it and speaks
+  it aloud in his chosen language (Bangla on Auto). Scrolling
+  re-translates the new part; say stop / pause / continue /
+  faster / slower, or tap the cursor. Original page untouched.
+  Limits: image/video text via vision where the model supports
+  it; fast-changing pages lag one round-trip.
+- **Options page** (bottom nav, replacing About): Pause for
+  banking, Mode (Drive / Guide — explains, never clicks / Dry-run
+  — says what it would do, does nothing / Background — no cursor;
+  mode options mirrored from upstream Freefall, credited below),
+  Speak replies toggle (on-device voice; live translate always
+  speaks when commanded), speaking language, hands-free settings,
+  and About/credits. Home bottom now holds only Start / Stop the
+  cursor, full width with proper spacing — no merged buttons.
+  Layout follows Material 3 guidance (8dp spacing grid, 48dp
+  minimum touch targets, 20dp screen margins, 24dp nav icons /
+  12sp labels, elevated cards) audited screen by screen in code;
+  no emulator was available for a screenshot check, so the
+  installed look is Master's to judge. "Go to the app drawer"
+  now verifies on screen and retries with a stronger swipe —
+  before, one short swipe during the launcher animation failed
+  silently while claiming success.
+  Every local action (home/back/recents/scroll/open app) is now
+  verified against the real screen, retried once where sensible,
+  and reported honestly if it did not happen — never assumed.
+  Conversation context (last turns) carries across commands for
+  natural follow-ups, corrections and questions. The bottom
+  action list shows ▶ Executing, ▸ current step, ◷ Queued
+  (numbered, all), ✓ Done and ⊘ Skipped, full text wrapped.
+  A Freefall-style waveform beside the cursor text shows state at
+  a glance: blue bars dancing with the real mic level while
+  listening, slow purple pulse while thinking/working, fast
+  green wave while replying/speaking (reply text beside cursor),
+  flat grey when paused. The bottom action panel is frosted
+  liquid glass (translucent, bright rim, blur-behind where the
+  OS supports it), not a solid blue pill. "Stop" (any synonym) interrupts ANY
+  executing/queued/planner task instantly, clears the queue and
+  the bottom indicator, mic stays live during execution, and
+  pausing by tapping the cursor never leaves a stale
+  "Executing: …" under a Paused cursor. The bottom executing
+  indicator wraps to full text instead of truncating with "…".
+
 - **Waits for the full sentence:** partial transcripts are now display
   only — Androfall never acts on a keyword mid-sentence. Before, a
   partial that looked like a complete instant command acted after
@@ -559,7 +637,7 @@ install over it.
   listens; tap the circle to start/stop. Minimal text, the status
   line under the circle, and only the Stop button at the bottom
   while running (no "Androfall is running" button). Bottom nav order:
-  Setup, Activity, Home (middle), Model, About.
+  Setup, Activity, Home (middle), Model, Options (About/credits inside Options).
 - **No more long "Looking at the screen…":** Gemini step timeouts are
   hard-capped (8 s connect / 25 s read, max 3 model attempts, ~40 s
   overall per step), the cursor shows live progress ("Asking Gemini…

@@ -119,6 +119,7 @@ public class ClaudeClient implements BrainProvider {
                            String jpegBase64) {
         HttpURLConnection conn = null;
         try {
+            String[] split = ProviderSupport.splitSystem(prompt);
             JSONArray content = new JSONArray();
             if (jpegBase64 != null && !jpegBase64.isEmpty()) {
                 JSONObject src = new JSONObject();
@@ -128,10 +129,15 @@ public class ClaudeClient implements BrainProvider {
                 content.put(new JSONObject().put("type", "image")
                         .put("source", src));
             }
-            content.put(new JSONObject().put("type", "text").put("text", prompt));
+            content.put(new JSONObject().put("type", "text").put("text", split[1]));
             JSONObject body = new JSONObject();
             body.put("model", model);
-            body.put("max_tokens", 512);
+            body.put("max_tokens", 1024);
+            body.put("temperature", 0.2);
+            body.put("stream", true); // execute on first complete action
+            if (split[0] != null && !split[0].isEmpty()) {
+                body.put("system", split[0]);
+            }
             body.put("messages", new JSONArray().put(new JSONObject()
                     .put("role", "user").put("content", content)));
 
@@ -141,20 +147,55 @@ public class ClaudeClient implements BrainProvider {
             os.write(body.toString().getBytes(StandardCharsets.UTF_8));
             os.close();
             int code = conn.getResponseCode();
-            String resp = ProviderSupport.readAll(code >= 200 && code < 300
-                    ? conn.getInputStream() : conn.getErrorStream());
             if (code < 200 || code >= 300) {
+                String resp = ProviderSupport.readAll(conn.getErrorStream());
+                // Text-only model + screenshot: retry once on the
+                // element tree alone instead of failing the step.
+                String low = resp == null ? "" : resp.toLowerCase();
+                if (jpegBase64 != null && !jpegBase64.isEmpty()
+                        && (low.contains("image") || low.contains("vision"))) {
+                    return message(apiKey, model, prompt, null);
+                }
                 return ProviderSupport.httpError(displayName(), code, resp,
                         isKeyInvalid(code, resp));
             }
-            JSONObject json = new JSONObject(resp);
-            JSONArray blocks = json.optJSONArray("content");
+            // SSE stream: accumulate text deltas, stop as soon as one
+            // complete action JSON has arrived (same as other brains).
             StringBuilder sb = new StringBuilder();
-            if (blocks != null) {
-                for (int i = 0; i < blocks.length(); i++) {
-                    JSONObject b = blocks.optJSONObject(i);
-                    if (b != null && "text".equals(b.optString("type"))) {
-                        sb.append(b.optString("text", ""));
+            java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(conn.getInputStream(),
+                            StandardCharsets.UTF_8));
+            String line;
+            StringBuilder plain = new StringBuilder();
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith("data:")) {
+                    try {
+                        JSONObject ev = new JSONObject(line.substring(5).trim());
+                        JSONObject delta = ev.optJSONObject("delta");
+                        if (delta != null) {
+                            sb.append(delta.optString("text", ""));
+                        }
+                    } catch (Exception ignored) { }
+                    String complete = ProviderSupport
+                            .completeActionJson(sb.toString());
+                    if (complete != null) {
+                        sb.setLength(0);
+                        sb.append(complete);
+                        break;
+                    }
+                } else if (!line.trim().isEmpty()) {
+                    plain.append(line);
+                }
+            }
+            if (sb.toString().trim().isEmpty() && plain.length() > 0) {
+                JSONObject json = new JSONObject(plain.toString());
+                JSONArray blocks = json.optJSONArray("content");
+                if (blocks != null) {
+                    for (int i = 0; i < blocks.length(); i++) {
+                        JSONObject b = blocks.optJSONObject(i);
+                        if (b != null && "text".equals(b.optString("type"))) {
+                            sb.append(b.optString("text", ""));
+                        }
                     }
                 }
             }

@@ -115,8 +115,9 @@ public class OpenAiClient implements BrainProvider {
                         String jpegBase64) {
         HttpURLConnection conn = null;
         try {
+            String[] split = ProviderSupport.splitSystem(prompt);
             JSONArray content = new JSONArray();
-            content.put(new JSONObject().put("type", "text").put("text", prompt));
+            content.put(new JSONObject().put("type", "text").put("text", split[1]));
             if (jpegBase64 != null && !jpegBase64.isEmpty()) {
                 JSONObject img = new JSONObject();
                 img.put("type", "image_url");
@@ -127,8 +128,18 @@ public class OpenAiClient implements BrainProvider {
             JSONObject body = new JSONObject();
             body.put("model", model);
             body.put("stream", true); // line-by-line streaming
-            body.put("messages", new JSONArray().put(new JSONObject()
-                    .put("role", "user").put("content", content)));
+            String ml = model == null ? "" : model.toLowerCase();
+            boolean reasoning = ml.startsWith("o1") || ml.startsWith("o3")
+                    || ml.startsWith("o4") || ml.contains("gpt-5");
+            if (!reasoning) body.put("temperature", 0.2);
+            JSONArray messages = new JSONArray();
+            if (split[0] != null && !split[0].isEmpty()) {
+                messages.put(new JSONObject().put("role", "system")
+                        .put("content", split[0]));
+            }
+            messages.put(new JSONObject()
+                    .put("role", "user").put("content", content));
+            body.put("messages", messages);
 
             conn = (HttpURLConnection) new URL(baseUrl + "/chat/completions")
                     .openConnection();
@@ -145,6 +156,14 @@ public class OpenAiClient implements BrainProvider {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 String resp = ProviderSupport.readAll(conn.getErrorStream());
+                // Text-only model + screenshot: retry once on the
+                // element tree alone instead of failing the step.
+                String low = resp == null ? "" : resp.toLowerCase();
+                if (jpegBase64 != null && !jpegBase64.isEmpty()
+                        && (low.contains("image") || low.contains("vision")
+                            || low.contains("multimodal"))) {
+                    return chat(apiKey, model, prompt, null);
+                }
                 return ProviderSupport.httpError(displayName(), code, resp,
                         isKeyInvalid(code, resp));
             }

@@ -1,5 +1,7 @@
 import com.iamkinghabib.androfall.AppMatcher;
+import com.iamkinghabib.androfall.AgentEngine;
 import com.iamkinghabib.androfall.CommandFilter;
+import com.iamkinghabib.androfall.ProviderSupport;
 
 import java.util.Arrays;
 import java.util.List;
@@ -7,7 +9,7 @@ import java.util.List;
 /**
  * JVM grammar/matcher checks with Master's exact log phrases.
  * Run: javac -encoding UTF-8 -cp src -d /tmp/fftest src/com/iamkinghabib/androfall/CommandFilter.java
- *      src/com/iamkinghabib/androfall/AppMatcher.java tests/GrammarCheck.java
+ *      src/com/iamkinghabib/androfall/AppMatcher.java src/com/iamkinghabib/androfall/AgentEngine.java tests/GrammarCheck.java
  *      && java -cp /tmp/fftest GrammarCheck
  */
 public class GrammarCheck {
@@ -167,6 +169,100 @@ public class GrammarCheck {
         kind("no more", CommandFilter.Kind.STOP_ACTION);
         kind("understand this app", CommandFilter.Kind.GEMINI);
         kind("learn this app", CommandFilter.Kind.GEMINI);
+
+
+        // Broad command-path self-test (Master 0.0.15 feedback):
+        // scroll 4 directions, stop mid-task, queue words, exact
+        // app vs sentence, settings find, continue/stop.
+        kind("scroll down", CommandFilter.Kind.SCROLL_DOWN);
+        kind("scroll up", CommandFilter.Kind.SCROLL_UP);
+        kind("scroll left", CommandFilter.Kind.SCROLL_LEFT);
+        kind("scroll right", CommandFilter.Kind.SCROLL_RIGHT);
+        kind("scroll to the left side", CommandFilter.Kind.SCROLL_LEFT);
+        kind("scroll to the right side", CommandFilter.Kind.SCROLL_RIGHT);
+        kind("scroll to the left", CommandFilter.Kind.SCROLL_LEFT);
+        kind("swipe left", CommandFilter.Kind.SCROLL_RIGHT);
+        kind("swipe right", CommandFilter.Kind.SCROLL_LEFT);
+        kind("swipe up", CommandFilter.Kind.SCROLL_DOWN);
+        kind("swipe down", CommandFilter.Kind.SCROLL_UP);
+        check("left never DOWN", CommandFilter.classify(
+                "scroll to the left side").kind
+                != CommandFilter.Kind.SCROLL_DOWN);
+        kind("keep scrolling left", CommandFilter.Kind.CONTINUOUS_SCROLL);
+        check("continuous left dir", CommandFilter.classify(
+                "keep scrolling left").argument.equals("left"));
+        check("continuous right dir", CommandFilter.classify(
+                "continue scrolling right unless I say stop")
+                .argument.equals("right"));
+        // Longer scroll sentence = brain, not local shortcut.
+        kind("scroll left and tap the first video",
+                CommandFilter.Kind.GEMINI);
+        kind("scroll down and tap the first post",
+                CommandFilter.Kind.GEMINI);
+        // Stop synonyms interrupt any task.
+        kind("stop", CommandFilter.Kind.STOP_ACTION);
+        kind("cancel", CommandFilter.Kind.STOP_ACTION);
+        kind("stop it now", CommandFilter.Kind.STOP_ACTION);
+        kind("not anymore", CommandFilter.Kind.STOP_ACTION);
+        kind("enough", CommandFilter.Kind.STOP_ACTION);
+        // Exact app vs content sentence.
+        kind("open facebook", CommandFilter.Kind.OPEN_APP);
+        kind("open the fourth photo in the december twenty three",
+                CommandFilter.Kind.GEMINI);
+        // Settings find = brain multi-step.
+        kind("open settings then show me this phone app information",
+                CommandFilter.Kind.GEMINI);
+        kind("find app information in settings",
+                CommandFilter.Kind.GEMINI);
+        // Continue/stop pair.
+        kind("continue scrolling unless I say stop",
+                CommandFilter.Kind.CONTINUOUS_SCROLL);
+        kind("stop scrolling", CommandFilter.Kind.STOP_ACTION);
+        // Planner direction guardrail mapping.
+        check("explicit left", "left".equals(
+                AgentEngine.explicitDirection("scroll to the left side")));
+        check("explicit right", "right".equals(
+                AgentEngine.explicitDirection("scroll right please")));
+        check("explicit swipe left = right", "right".equals(
+                AgentEngine.explicitDirection("swipe left")));
+        check("explicit down", "down".equals(
+                AgentEngine.explicitDirection("scroll down and tap it")));
+        check("explicit none", AgentEngine.explicitDirection(
+                "open facebook") == null);
+
+        // Languages: Bangla/Hindi/Urdu/Arabic local + brain route
+        kind("\u09a5\u09be\u09ae\u09cb", CommandFilter.Kind.STOP_ACTION);
+        kind("\u09ac\u09a8\u09cd\u09a7 \u0995\u09b0\u09cb", CommandFilter.Kind.STOP_ACTION);
+        kind("\u0930\u0941\u0915\u094b", CommandFilter.Kind.STOP_ACTION);
+        kind("\u0631\u06a9\u0648", CommandFilter.Kind.STOP_ACTION);
+        kind("\u0642\u0641", CommandFilter.Kind.STOP_ACTION);
+        kind("\u09a8\u09bf\u099a\u09c7 \u09b8\u09cd\u0995\u09cd\u09b0\u09b2", CommandFilter.Kind.SCROLL_DOWN);
+        kind("\u09ac\u09be\u09ae\u09c7 \u09b8\u09cd\u0995\u09cd\u09b0\u09b2", CommandFilter.Kind.SCROLL_LEFT);
+        kind("\u09a1\u09be\u09a8\u09c7 \u09b8\u09cd\u0995\u09cd\u09b0\u09b2", CommandFilter.Kind.SCROLL_RIGHT);
+        kind("\u0926\u093e\u090f\u0902 \u0938\u094d\u0915\u094d\u0930\u0949\u0932", CommandFilter.Kind.SCROLL_RIGHT);
+        kind("\u09b9\u09cb\u09ae\u09c7 \u09af\u09be\u0993", CommandFilter.Kind.HOME);
+        kind("\u09b8\u09c7\u099f\u09bf\u0982\u09b8 \u0996\u09cb\u09b2\u09cb", CommandFilter.Kind.GEMINI);
+        kind("\u0938\u0947\u091f\u093f\u0902\u0917\u094d\u0938 \u0916\u094b\u0932\u094b", CommandFilter.Kind.GEMINI);
+        kind("abre ajustes", CommandFilter.Kind.GEMINI);
+        kind("para", CommandFilter.Kind.STOP_ACTION);
+
+        kind("what is on the screen", CommandFilter.Kind.GEMINI);
+        kind("summarize this page", CommandFilter.Kind.GEMINI);
+        kind("translate this to bangla", CommandFilter.Kind.GEMINI);
+        kind("read this aloud", CommandFilter.Kind.GEMINI);
+
+        kind("live translate this page", CommandFilter.Kind.LIVE_TRANSLATE);
+        kind("translate this page", CommandFilter.Kind.LIVE_TRANSLATE);
+
+        kind("what is the capital of bangladesh", CommandFilter.Kind.GEMINI);
+        kind("tell me about this phone", CommandFilter.Kind.GEMINI);
+
+        // Provider-agnostic brain prompt: system/user split for all APIs
+        String[] sp = ProviderSupport.splitSystem(
+                ProviderSupport.SYS_MARK + "SYS" + ProviderSupport.USER_MARK + "USER");
+        check("split system", "SYS".equals(sp[0]) && "USER".equals(sp[1]));
+        String[] sp2 = ProviderSupport.splitSystem("plain prompt");
+        check("split plain", sp2[0] == null && "plain prompt".equals(sp2[1]));
 
         System.out.println(passed + "/" + (passed + failed) + " grammar checks pass");
         if (failed > 0) System.exit(1);

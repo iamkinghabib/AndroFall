@@ -18,6 +18,7 @@ public final class CommandFilter {
     public enum Kind {
         IGNORE,       // not a command — stay silent, keep listening
         HOME, BACK, RECENTS, APP_DRAWER, SCROLL_UP, SCROLL_DOWN,
+        SCROLL_LEFT, SCROLL_RIGHT,
         OPEN_APP,     // argument = app name
         PLAY_MUSIC,   // argument = artist/song to play
         OPEN_SEARCH,  // argument = target\tquery (youtube/google/web, instant)
@@ -29,6 +30,7 @@ public final class CommandFilter {
         STOP_ACTION,  // "stop" — stops a continuous action, else pauses
         CURSOR_SPEED, // argument = faster/slower
         STOP_LISTENING, CLOSE,
+        LIVE_TRANSLATE, // "live translate this page" — read aloud translated
         GEMINI        // real command that needs screen understanding
     }
 
@@ -65,7 +67,15 @@ public final class CommandFilter {
             "dial", "ring", "mute", "unmute", "lock", "unlock", "restart", "refresh",
             "reload", "expand", "collapse", "minimize", "maximize", "pin", "unpin",
             "archive", "block", "unblock", "report", "edit", "rename", "upload",
-            "understand", "learn", "explore", "study", "train", "keep", "continue"));
+            "understand", "learn", "explore", "study", "train", "keep", "continue",
+            // Spanish/French/German/Portuguese/Turkish/Indonesian/Malay/
+            // Italian/Dutch/Polish/Vietnamese command verbs (brain STT).
+            "abre", "abrir", "busca", "buscar", "desplaza", "para", "detente",
+            "ouvre", "ouvrir", "cherche", "arr\u00eate", "d\u00e9file",
+            "\u00f6ffne", "\u00f6ffnen", "suche", "stopp", "anhalten",
+            "abra", "procura", "pare", "a\u00e7", "ara", "dur", "kayd\u0131r",
+            "buka", "cari", "berhenti", "gulir", "apri", "cerca", "fermati",
+            "openen", "zoek", "otw\u00f3rz", "szukaj", "m\u1edf", "d\u1eebng"));
 
     /** Non-English function words: background TV/game speech, not a command. */
     private static final Set<String> FOREIGN = new HashSet<String>(Arrays.asList(
@@ -139,7 +149,7 @@ public final class CommandFilter {
         if (s == null) return "";
         String t = s.toLowerCase().trim();
         t = t.replaceAll("[\"“”'’]", " ");
-        t = t.replaceAll("[^a-z0-9 ]", " ");
+        t = t.replaceAll("[^\\p{L}\\p{M}\\p{N} ]", " "); // keep Bangla/Hindi/Urdu/Arabic script
         t = t.replaceAll("\\s+", " ").trim();
         // Strip a leading wake/politeness prefix.
         t = t.replaceFirst("^(hey |okay |ok |please |freefall )+", "");
@@ -199,6 +209,25 @@ public final class CommandFilter {
         if (t.equals("scroll up") || t.equals("swipe down") || t.equals("page up")) {
             return v(Kind.SCROLL_UP);
         }
+        // Horizontal: "scroll to the left side" must scroll LEFT
+        // locally — it used to fall through to the planner, whose
+        // scroll only knew down/up, so it scrolled down instead.
+        // Scroll left = content moves left = finger swipes right
+        // (same convention as scroll down = swipe up).
+        if (t.equals("scroll left") || t.equals("scroll to the left")
+                || t.equals("scroll to left") || t.equals("scroll left side")
+                || t.equals("scroll to the left side")
+                || t.equals("scroll to left side")
+                || t.equals("swipe right") || t.equals("page left")) {
+            return v(Kind.SCROLL_LEFT);
+        }
+        if (t.equals("scroll right") || t.equals("scroll to the right")
+                || t.equals("scroll to right") || t.equals("scroll right side")
+                || t.equals("scroll to the right side")
+                || t.equals("scroll to right side")
+                || t.equals("swipe left") || t.equals("page right")) {
+            return v(Kind.SCROLL_RIGHT);
+        }
         // Continuous scrolling: "continue scrolling unless I say stop"
         // must keep scrolling — not one scroll then done. Checked
         // before stop/repeat so the "stop" inside the sentence is
@@ -206,6 +235,58 @@ public final class CommandFilter {
         {
             String dir = continuousScrollDir(t);
             if (dir != null) return new Verdict(Kind.CONTINUOUS_SCROLL, dir);
+        }
+        // Bangla / Hindi / Urdu / Arabic instant commands (brain STT
+        // transcript, spoken script). Stop first — it must land fast.
+        if (t.equals("\u09a5\u09be\u09ae\u09cb") || t.equals("\u09a5\u09be\u09ae\u09c1\u09a8")
+                || t.equals("\u09ac\u09a8\u09cd\u09a7 \u0995\u09b0\u09cb")
+                || t.equals("\u09ac\u09a8\u09cd\u09a7 \u0995\u09b0\u09c1\u09a8")
+                || t.equals("\u0930\u0941\u0915\u094b") || t.equals("\u0930\u094b\u0915 \u0926\u094b")
+                || t.equals("\u092c\u0902\u0926 \u0915\u0930\u094b")
+                || t.equals("\u0631\u06a9\u0648") || t.equals("\u0631\u0648\u06a9 \u062f\u0648")
+                || t.equals("\u0628\u0646\u062f \u06a9\u0631\u0648")
+                || t.equals("\u0642\u0641") || t.equals("\u062a\u0648\u0642\u0641")) {
+            return v(Kind.STOP_ACTION);
+        }
+        if (t.equals("\u09a8\u09bf\u099a\u09c7 \u09b8\u09cd\u0995\u09cd\u09b0\u09b2")
+                || t.equals("\u09a8\u09bf\u099a\u09c7 \u09af\u09be\u0993")
+                || t.equals("\u0928\u0940\u091a\u0947 \u0938\u094d\u0915\u094d\u0930\u0949\u0932")
+                || t.equals("\u0928\u0940\u091a\u0947 \u091c\u093e\u0913")
+                || t.equals("\u0646\u06cc\u0686\u06d2 \u0627\u0633\u06a9\u0631\u0648\u0644")
+                || t.equals("\u0644\u0623\u0633\u0641\u0644")) {
+            return v(Kind.SCROLL_DOWN);
+        }
+        if (t.equals("\u0989\u09aa\u09b0\u09c7 \u09b8\u09cd\u0995\u09cd\u09b0\u09b2")
+                || t.equals("\u0989\u09aa\u09b0\u09c7 \u09af\u09be\u0993")
+                || t.equals("\u090a\u092a\u0930 \u0938\u094d\u0915\u094d\u0930\u0949\u0932")
+                || t.equals("\u090a\u092a\u0930 \u091c\u093e\u0913")
+                || t.equals("\u0627\u0648\u067e\u0631 \u0627\u0633\u06a9\u0631\u0648\u0644")
+                || t.equals("\u0644\u0623\u0639\u0644\u0649")) {
+            return v(Kind.SCROLL_UP);
+        }
+        if (t.equals("\u09ac\u09be\u09ae\u09c7 \u09b8\u09cd\u0995\u09cd\u09b0\u09b2")
+                || t.equals("\u09ac\u09be\u09ae \u09a6\u09bf\u0995\u09c7")
+                || t.equals("\u092c\u093e\u090f\u0902 \u0938\u094d\u0915\u094d\u0930\u0949\u0932")
+                || t.equals("\u0628\u0627\u0626\u06cc\u06ba \u0627\u0633\u06a9\u0631\u0648\u0644")
+                || t.equals("\u064a\u0633\u0627\u0631")) {
+            return v(Kind.SCROLL_LEFT);
+        }
+        if (t.equals("\u09a1\u09be\u09a8\u09c7 \u09b8\u09cd\u0995\u09cd\u09b0\u09b2")
+                || t.equals("\u09a1\u09be\u09a8 \u09a6\u09bf\u0995\u09c7")
+                || t.equals("\u0926\u093e\u090f\u0902 \u0938\u094d\u0915\u094d\u0930\u0949\u0932")
+                || t.equals("\u062f\u0627\u0626\u06cc\u06ba \u0627\u0633\u06a9\u0631\u0648\u0644")
+                || t.equals("\u064a\u0645\u064a\u0646")) {
+            return v(Kind.SCROLL_RIGHT);
+        }
+        if (t.equals("\u09b9\u09cb\u09ae\u09c7 \u09af\u09be\u0993")
+                || t.equals("\u0918\u0930 \u091c\u093e\u0913")
+                || t.equals("\u06af\u06be\u0631 \u062c\u0627\u0624")) {
+            return v(Kind.HOME);
+        }
+        if (t.equals("\u09aa\u09bf\u099b\u09a8\u09c7 \u09af\u09be\u0993")
+                || t.equals("\u092a\u0940\u091b\u0947 \u091c\u093e\u0913")
+                || t.equals("\u067e\u06cc\u0686\u06be\u06d2 \u062c\u0627\u0624")) {
+            return v(Kind.BACK);
         }
         // Stop synonyms — not only exact "stop".
         if (t.equals("stop") || t.equals("cancel") || t.equals("stop it now")
@@ -216,7 +297,10 @@ public final class CommandFilter {
                 || t.equals("that is enough") || t.equals("thats it")
                 || t.equals("stop now") || t.equals("quit scrolling")
                 || t.equals("stop doing that") || t.equals("dont do that")
-                || t.equals("do not do that")) {
+                || t.equals("do not do that") || t.equals("para")
+                || t.equals("detente") || t.equals("arr\u00eate")
+                || t.equals("stopp") || t.equals("pare") || t.equals("dur")
+                || t.equals("berhenti") || t.equals("fermati")) {
             return v(Kind.STOP_ACTION);
         }
         if (t.equals("stop everything") || t.equals("cancel everything")
@@ -339,6 +423,16 @@ public final class CommandFilter {
         }
 
         // --- not a command: ignore silently ---
+        // Non-Latin script (Bangla/Hindi/Urdu/Arabic/Tamil/Chinese/…)
+        // can only come from the brain STT — on-device Vosk is English
+        // only — so it is his real command: the brain planner
+        // understands it in his language.
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if (ch > 0x24F && Character.isLetter(ch)) {
+                return v(Kind.GEMINI);
+            }
+        }
         if (words.length == 1) {
             // A lone word is never enough — "listening", "cough", "play"…
             // (home/back/scroll above are the only single-word commands).
@@ -346,6 +440,38 @@ public final class CommandFilter {
         }
         if (words.length == 2 && FILLER.contains(words[0]) && FILLER.contains(words[1])) {
             return v(Kind.IGNORE);
+        }
+        // Live translate + read aloud (any language phrasing).
+        if (t.contains("live translate") || t.contains("translate this page")
+                || t.contains("translate the page")
+                || t.contains("translate and read")
+                || t.contains("\u09b2\u09be\u0987\u09ad \u0985\u09a8\u09c1\u09ac\u09be\u09a6")
+                || t.contains("\u0985\u09a8\u09c1\u09ac\u09be\u09a6 \u0995\u09b0\u09c7 \u09aa\u09a1\u09bc")
+                || t.contains("\u098f\u0987 \u09aa\u09c7\u099c \u0985\u09a8\u09c1\u09ac\u09be\u09a6")
+                || t.contains("\u0905\u0928\u0941\u0935\u093e\u0926 \u0915\u0930\u0915\u0947 \u092a\u0922\u093c")
+                || t.contains("\u062a\u0631\u062c\u0645\u06c1 \u06a9\u0631 \u06a9\u06d2 \u067e\u0691\u06be")
+                || t.contains("\u062a\u0631\u062c\u0645 \u0648\u0627\u0642\u0631\u0623")) {
+            return v(Kind.LIVE_TRANSLATE);
+        }
+        // Questions ABOUT the screen / summarise / translate / write
+        // go to the brain (vision + reasoning), never ignored.
+        if (t.contains("on screen") || t.contains("on the screen")
+                || t.startsWith("summarize") || t.startsWith("summarise")
+                || t.startsWith("translate") || t.startsWith("explain this")
+                || t.startsWith("read this") || t.startsWith("read aloud")
+                || t.startsWith("what is this") || t.startsWith("whats this")
+                || t.startsWith("what is on") || t.startsWith("which one")
+                || t.startsWith("write a") || t.startsWith("write an")
+                || t.startsWith("rewrite")) {
+            return v(Kind.GEMINI);
+        }
+        // Real questions (conversational) go to the brain to answer.
+        if (words.length >= 4 && (words[0].equals("what")
+                || words[0].equals("who") || words[0].equals("when")
+                || words[0].equals("where") || words[0].equals("why")
+                || words[0].equals("how") || words[0].equals("which")
+                || words[0].equals("tell"))) {
+            return v(Kind.GEMINI);
         }
         // Questions aimed at a person, not the phone.
         if (t.startsWith("are you") || t.startsWith("do you") || t.startsWith("did you")
@@ -368,7 +494,9 @@ public final class CommandFilter {
             for (String w : words) if (PHONE_TOGGLES.contains(w)) phone = true;
             if (!phone) return v(Kind.IGNORE);
         }
-        // A clear command starts with an imperative verb.
+        // A clear command verb wins before the foreign-speech filter,
+        // so Spanish/French/German/Turkish/Indonesian commands heard
+        // by the brain STT still reach the planner.
         if (COMMAND_VERBS.contains(words[0])) {
             return v(Kind.GEMINI);
         }
@@ -402,10 +530,18 @@ public final class CommandFilter {
         // a different sentence (e.g. "keep scrolling to the photo").
         String rest = t.replaceAll(
                 "\\b(continue|keep|scrolling|scroll|swiping|swipe|"
-                        + "continuously|down|up|unless|until|i|say|tell|you|"
+                        + "continuously|down|up|left|right|side|unless|until|i|say|tell|you|"
                         + "stop|to|dont|do|not|non|please|the|page|going|on)\\b",
                 " ").replaceAll("\\s+", " ").trim();
         if (!rest.isEmpty()) return null;
+        if (t.contains("scroll left") || t.contains("scrolling left")
+                || t.contains("swipe right") || t.contains("swiping right")) {
+            return "left";
+        }
+        if (t.contains("scroll right") || t.contains("scrolling right")
+                || t.contains("swipe left") || t.contains("swiping left")) {
+            return "right";
+        }
         if (t.contains("scroll up") || t.contains("scrolling up")
                 || t.contains("swipe down") || t.contains("swiping down")) {
             return "up";
