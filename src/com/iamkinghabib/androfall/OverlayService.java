@@ -356,11 +356,14 @@ public class OverlayService extends Service implements AgentEngine.Listener {
             label.setPadding(Ui.dp(this, 12), Ui.dp(this, 7),
                     Ui.dp(this, 12), Ui.dp(this, 7));
         } else {
-            label.setBackground(null);
-            label.setShadowLayer(Ui.dp(this, 6), 0, Ui.dp(this, 2),
-                    0xCC000000);
-            label.setPadding(Ui.dp(this, 4), Ui.dp(this, 2),
-                    Ui.dp(this, 4), Ui.dp(this, 2));
+            // Frosted liquid-glass reply box beside the cursor —
+            // translucent, readable, never fully transparent.
+            label.setBackground(Ui.glass(this, 18));
+            label.setShadowLayer(Ui.dp(this, 4), 0, Ui.dp(this, 1),
+                    0x99000000);
+            label.setPadding(Ui.dp(this, 14), Ui.dp(this, 10),
+                    Ui.dp(this, 14), Ui.dp(this, 10));
+            label.setElevation(Ui.dp(this, 8));
         }
         label.setMaxWidth(Ui.dp(this, 260));
         label.setMaxLines(5);

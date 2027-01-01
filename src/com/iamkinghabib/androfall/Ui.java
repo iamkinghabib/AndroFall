@@ -638,12 +638,17 @@ public final class Ui {
      *  Pair with window blur-behind where the OS supports it. */
     public static android.graphics.drawable.GradientDrawable glass(
             Context c) {
+        return glass(c, 24);
+    }
+
+    public static android.graphics.drawable.GradientDrawable glass(
+            Context c, int radiusDp) {
         android.graphics.drawable.GradientDrawable g =
                 new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable
                                 .Orientation.TOP_BOTTOM,
                         new int[]{0x40FFFFFF, 0x26243A6E, 0x33141B3D});
-        g.setCornerRadius(dp(c, 24));
+        g.setCornerRadius(dp(c, radiusDp));
         g.setStroke(Math.max(1, dp(c, 1)), 0x66FFFFFF);
         return g;
     }

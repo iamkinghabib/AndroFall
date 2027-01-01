@@ -771,6 +771,16 @@ public class MainActivity extends Activity implements LogBook.Listener {
                 {"Freefall (upstream)", "Walid Boulanouar — original design, companion idea, "
                         + "companion behaviour (MIT)",
                         "https://github.com/walidboulanouar/freefall"},
+                {"Skydive (OpenAI)", "Voice cursor companion concept "
+                        + "Androfall brings to Android",
+                        "https://openai.com"},
+                {"Google Voice Access", "Hands-free accessibility "
+                        + "lessons: instant local commands, clear "
+                        + "listening feedback",
+                        "https://play.google.com/store/apps/details?id=com.google.android.apps.accessibility.voiceaccess"},
+                {"Material 3 (Google)", "Spacing, touch targets, "
+                        + "typography and elevation guidance",
+                        "https://m3.material.io"},
                 {"Skyfall", "Android-agent ideas: search routing, "
                         + "set-of-mark, key vault (MIT)",
                         "https://github.com/MuhammadAashirAslam/Skyfall"},

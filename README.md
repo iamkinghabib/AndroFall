@@ -377,7 +377,15 @@ install over it.
   green wave while replying/speaking (reply text beside cursor),
   flat grey when paused. The bottom action panel is frosted
   liquid glass (translucent, bright rim, blur-behind where the
-  OS supports it), not a solid blue pill. "Stop" (any synonym) interrupts ANY
+  OS supports it), not a solid blue pill.
+  The reply box beside the cursor is the same frosted glass.
+  Research applied from related projects and their users
+  (Freefall/Skydive, Skyfall, SkyPilot, Google Voice Access,
+  Material 3 — all credited in Options > About): never claim
+  done without screen verification (Freefall false-done reports),
+  ask before sending/paying/deleting, instant offline local
+  commands so it never feels stuck listening, minimal
+  permissions, preserve the user's script variant. "Stop" (any synonym) interrupts ANY
   executing/queued/planner task instantly, clears the queue and
   the bottom indicator, mic stays live during execution, and
   pausing by tapping the cursor never leaves a stale
