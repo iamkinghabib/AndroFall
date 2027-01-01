@@ -23,7 +23,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT="$ANDROID_HOME/build-tools/35.0.0"
 AJ="$ANDROID_HOME/platforms/android-35/android.jar"
 OUT=build
-VERSION_CODE=17
+VERSION_CODE=18
 VERSION_NAME=0.0.15
 # Clean compile outputs: stale classes from old package names were
 # being dexed into the APK (found in 0.0.12 crash audit).

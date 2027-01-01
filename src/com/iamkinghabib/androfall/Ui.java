@@ -643,13 +643,23 @@ public final class Ui {
 
     public static android.graphics.drawable.GradientDrawable glass(
             Context c, int radiusDp) {
+        return glass(c, radiusDp, false);
+    }
+
+    /** Frosted glass for dark screens (light=false, white text) and
+     *  light screens (light=true, dark text on pale glass). */
+    public static android.graphics.drawable.GradientDrawable glass(
+            Context c, int radiusDp, boolean lightScreen) {
         android.graphics.drawable.GradientDrawable g =
                 new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable
                                 .Orientation.TOP_BOTTOM,
-                        new int[]{0x40FFFFFF, 0x26243A6E, 0x33141B3D});
+                        lightScreen
+                                ? new int[]{0xE6FFFFFF, 0xD9EAF0FF, 0xCCDFE8FA}
+                                : new int[]{0x59243A6E, 0x40243A6E, 0x4D141B3D});
         g.setCornerRadius(dp(c, radiusDp));
-        g.setStroke(Math.max(1, dp(c, 1)), 0x66FFFFFF);
+        g.setStroke(Math.max(1, dp(c, 1)),
+                lightScreen ? 0x33000000 : 0x66FFFFFF);
         return g;
     }
 

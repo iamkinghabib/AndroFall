@@ -94,17 +94,9 @@ public class AgentService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         lastEventAt = System.currentTimeMillis();
-        // Touch takeover: a real user click while the agent is
-        // working (not our own action, which lands <1.2s before)
-        // pauses the agent — user input always wins.
-        if (event.getEventType()
-                == AccessibilityEvent.TYPE_VIEW_CLICKED
-                && AgentEngine.isRunning()
-                && System.currentTimeMillis()
-                        - AgentEngine.lastActionAt > 1500) {
-            Runnable r = AgentEngine.takeoverListener;
-            if (r != null) r.run();
-        }
+        // No touch-takeover pause: our own delayed click events
+        // paused Androfall by itself mid-task. Only Master's
+        // cursor tap or a stop word pauses it.
     }
 
     /**
@@ -302,6 +294,69 @@ public class AgentService extends AccessibilityService {
             canvas.drawText(label, x + 4, y + 15, text);
         }
         return out;
+    }
+
+    /**
+     * Average screen luminance 0..1 (sampled screenshot), or -1.
+     * Overlay glass uses it for adaptive contrast: white text was
+     * invisible on white screens. Blocking; call off the UI thread.
+     */
+    public String currentPackage() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return "";
+            CharSequence pkg = root.getPackageName();
+            root.recycle();
+            return pkg == null ? "" : pkg.toString();
+        } catch (Exception e) { return ""; }
+    }
+
+    public double screenLuminance() {
+        if (Build.VERSION.SDK_INT < 30) return -1;
+        final double[] result = new double[]{-1};
+        final CountDownLatch latch = new CountDownLatch(1);
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY,
+                    Executors.newSingleThreadExecutor(),
+                    new TakeScreenshotCallback() {
+                        @Override
+                        public void onSuccess(ScreenshotResult r) {
+                            try {
+                                HardwareBuffer hb = r.getHardwareBuffer();
+                                Bitmap bmp = Bitmap.wrapHardwareBuffer(
+                                        hb, r.getColorSpace());
+                                if (bmp != null) {
+                                    Bitmap copy = bmp.copy(
+                                            Bitmap.Config.ARGB_8888, false);
+                                    if (copy != null) {
+                                        long sum = 0; int n = 0;
+                                        int stepX = Math.max(1, copy.getWidth() / 24);
+                                        int stepY = Math.max(1, copy.getHeight() / 40);
+                                        for (int y = stepY; y < copy.getHeight(); y += stepY) {
+                                            for (int x = stepX; x < copy.getWidth(); x += stepX) {
+                                                int px = copy.getPixel(x, y);
+                                                sum += (int) (0.299 * android.graphics.Color.red(px)
+                                                        + 0.587 * android.graphics.Color.green(px)
+                                                        + 0.114 * android.graphics.Color.blue(px));
+                                                n++;
+                                            }
+                                        }
+                                        if (n > 0) result[0] = sum / (255.0 * n);
+                                        copy.recycle();
+                                    }
+                                }
+                                hb.close();
+                            } catch (Exception ignored) {
+                            } finally { latch.countDown(); }
+                        }
+                        @Override
+                        public void onFailure(int errorCode) {
+                            latch.countDown();
+                        }
+                    });
+            latch.await(2, TimeUnit.SECONDS);
+        } catch (Exception ignored) { }
+        return result[0];
     }
 
     // ---------- Actions ----------

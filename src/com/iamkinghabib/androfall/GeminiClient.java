@@ -235,6 +235,9 @@ public class GeminiClient implements BrainProvider {
         try {
             JSONArray parts = new JSONArray();
             String lang = context == null ? "auto" : Store.language(context);
+            java.util.List<String> onlyLangs = context == null
+                    ? java.util.Collections.<String>emptyList()
+                    : Store.languagesSet(context);
             String prompt = "Transcribe this voice command exactly, in the "
                     + "language and script the speaker used — do NOT "
                     + "translate. Supported: Bangla, Hindi, English, "
@@ -242,7 +245,12 @@ public class GeminiClient implements BrainProvider {
                     + "Russian, Chinese, Japanese, Korean, Turkish, "
                     + "Indonesian, Malay, Tamil, Telugu and other major "
                     + "languages. "
-                    + ("auto".equals(lang)
+                    + (!onlyLangs.isEmpty()
+                        ? "The user will ONLY speak these languages: "
+                            + Store.languagesSetDisplay(context)
+                            + ". The speech is one of these — never "
+                            + "transcribe it as any other language. "
+                        : "auto".equals(lang)
                         ? "Auto-detect the language. "
                         : "The user chose " + Store.languageDisplay(context)
                           + " — expect that language (app names may be English). ")

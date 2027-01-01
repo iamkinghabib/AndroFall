@@ -831,6 +831,48 @@ public final class Store {
         return "Auto-detect";
     }
 
+    /** "I will only speak these languages" set (csv codes). Empty =
+     *  auto-detect any. STT is constrained to this set. */
+    public static java.util.List<String> languagesSet(Context c) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        if (c == null) return out;
+        String csv = prefs(c).getString("languages_set", "");
+        for (String code : csv.split(",")) {
+            if (!code.trim().isEmpty() && !code.trim().equals("auto")) {
+                out.add(code.trim());
+            }
+        }
+        return out;
+    }
+
+    public static void setLanguagesSet(Context c,
+                                       java.util.List<String> codes) {
+        if (c == null) return;
+        StringBuilder sb = new StringBuilder();
+        for (String code : codes) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(code);
+        }
+        prefs(c).edit().putString("languages_set", sb.toString()).apply();
+        // Default language = first chosen (or auto when none).
+        setLanguage(c, codes.isEmpty() ? "auto" : codes.get(0));
+    }
+
+    public static String languagesSetDisplay(Context c) {
+        java.util.List<String> set = languagesSet(c);
+        if (set.isEmpty()) return "Auto-detect (any language)";
+        StringBuilder sb = new StringBuilder();
+        for (String code : set) {
+            for (String[] l : LANGUAGES) {
+                if (l[0].equals(code)) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append(l[1].split(" ")[0]);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
     public static boolean highContrast(Context c) {
         return prefBool(c, "high_contrast", false);
     }

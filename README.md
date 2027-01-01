@@ -306,6 +306,19 @@ install over it.
 
 ## What's new in 0.0.15
 
+- **Fixed build 2 (same 0.0.15, versionCode 18, installs over):**
+  Bangla/Hindi/mixed speech ("Facebook open karo") is heard by the
+  brain and never acted on from English on-device garbage — unclear
+  speech waits for the brain transcript and replies in his language;
+  liquid-glass labels adapt live (dark text on white screens, white
+  on dark); no self-pause (label taps/touch no longer pause — only
+  his cursor tap/stop); simple human status, faster endpointing,
+  ears stay open during thinking, finished tasks release queued
+  commands instantly; a new command mid-task replaces it unless he
+  says "then/after this/এরপর" (then it queues); ◉ Watching screen
+  live indicator shows what app is being seen; repeated same-tap
+  loops are blocked and stop honestly; drawer tries its button /
+  all-apps intent when the launcher refuses swipes.
 - **Fixed build (same 0.0.15, installs over):** opening Androfall
   could crash (`CheckView.setDone` on null) because `onResume`
   refreshed the pages before they were built — every page view in

@@ -451,6 +451,68 @@ public class MainActivity extends Activity implements LogBook.Listener {
                 13, Ui.TEXT_2, Ui.font(false));
         Ui.margins(langHelp, 0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
         addFull(c, langHelp);
+        final TextView onlyBtn = actionButton(
+                "I will only speak: " + Store.languagesSetDisplay(this));
+        onlyBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final int n = Store.LANGUAGES.length - 1; // skip auto
+                final String[] names = new String[n + 1];
+                final boolean[] checked = new boolean[n + 1];
+                names[0] = "Select all languages";
+                java.util.List<String> set =
+                        Store.languagesSet(MainActivity.this);
+                checked[0] = set.size() >= n;
+                for (int i = 0; i < n; i++) {
+                    names[i + 1] = Store.LANGUAGES[i + 1][1];
+                    checked[i + 1] = set.contains(Store.LANGUAGES[i + 1][0]);
+                }
+                new android.app.AlertDialog.Builder(MainActivity.this)
+                        .setTitle("I will only speak these languages")
+                        .setMultiChoiceItems(names, checked,
+                                new android.content.DialogInterface
+                                        .OnMultiChoiceClickListener() {
+                            @Override public void onClick(
+                                    android.content.DialogInterface d,
+                                    int w, boolean on) {
+                                checked[w] = on;
+                                if (w == 0) {
+                                    for (int i = 1; i < checked.length; i++) {
+                                        checked[i] = on;
+                                        ((android.app.AlertDialog) d)
+                                                .getListView()
+                                                .setItemChecked(i, on);
+                                    }
+                                }
+                            }
+                        })
+                        .setPositiveButton("Save",
+                                new android.content.DialogInterface
+                                        .OnClickListener() {
+                            @Override public void onClick(
+                                    android.content.DialogInterface d, int w) {
+                                java.util.List<String> codes =
+                                        new java.util.ArrayList<String>();
+                                for (int i = 1; i < checked.length; i++) {
+                                    if (checked[i]) {
+                                        codes.add(Store.LANGUAGES[i][0]);
+                                    }
+                                }
+                                // All selected = auto-detect any.
+                                if (codes.size() >= n) codes.clear();
+                                Store.setLanguagesSet(MainActivity.this, codes);
+                                onlyBtn.setText("I will only speak: "
+                                        + Store.languagesSetDisplay(
+                                                MainActivity.this));
+                                langBtn.setText("Speaking language: "
+                                        + Store.languageDisplay(
+                                                MainActivity.this));
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        });
+        addFull(c, onlyBtn);
         addFull(c, toggleRow("Steady pointer (tremor-friendly)",
                 "Longer pauses, slower continuous actions — drift "
                         + "never cancels your command.",

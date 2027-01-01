@@ -116,6 +116,21 @@ public class GrammarCheck {
         check("complete: home screen",
                 !CommandFilter.looksIncomplete("go to the home screen"));
         kind("stop listening", CommandFilter.Kind.STOP_LISTENING);
+        // Mixed Bangla/Hindi + English (Master log 2027-01-01).
+        kind("facebook open karo", CommandFilter.Kind.OPEN_APP);
+        kind("facebook kholo", CommandFilter.Kind.OPEN_APP);
+        kind("open facebook karo", CommandFilter.Kind.OPEN_APP);
+        check("facebook open karo arg", CommandFilter.classify(
+                "facebook open karo").argument.equals("facebook"));
+        kind("thamo", CommandFilter.Kind.STOP_ACTION);
+        kind("band karo", CommandFilter.Kind.STOP_ACTION);
+        kind("niche scroll", CommandFilter.Kind.SCROLL_DOWN);
+        kind("prothom notification ta kholo", CommandFilter.Kind.GEMINI);
+        kind("open the first notification", CommandFilter.Kind.GEMINI);
+        check("roman bn/hi detected",
+                CommandFilter.looksRomanBanglaHindi("facebook open karo"));
+        check("english not roman bn/hi",
+                !CommandFilter.looksRomanBanglaHindi("open facebook"));
 
         // App matching: exact, alias, accent mishears confident;
         // "fiscal" (his log mishear) must open NOTHING.

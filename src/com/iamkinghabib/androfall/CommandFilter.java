@@ -288,6 +288,78 @@ public final class CommandFilter {
                 || t.equals("\u067e\u06cc\u0686\u06be\u06d2 \u062c\u0627\u0624")) {
             return v(Kind.BACK);
         }
+        // Mixed Bangla/Hindi (Roman) + English, as Master actually
+        // speaks: "Facebook open karo", "facebook kholo", "thamo".
+        // These were IGNORED before ("Facebook open karo" in his log).
+        if (t.equals("thamo") || t.equals("thamen") || t.equals("ruko")
+                || t.equals("band karo") || t.equals("band koro")
+                || t.equals("bondho koro") || t.equals("bondho karo")
+                || t.equals("bas karo") || t.equals("ar na")
+                || t.equals("hobe na")) {
+            return v(Kind.STOP_ACTION);
+        }
+        if (t.equals("niche scroll") || t.equals("niche jao")
+                || t.equals("neeche scroll") || t.equals("neeche jao")) {
+            return v(Kind.SCROLL_DOWN);
+        }
+        if (t.equals("upore scroll") || t.equals("upore jao")
+                || t.equals("upar scroll") || t.equals("upar jao")) {
+            return v(Kind.SCROLL_UP);
+        }
+        if (t.equals("home jao") || t.equals("bari jao")
+                || t.equals("ghar jao")) {
+            return v(Kind.HOME);
+        }
+        if (t.equals("pichone jao") || t.equals("peeche jao")
+                || t.equals("back jao")) {
+            return v(Kind.BACK);
+        }
+        {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "^(?:open|kholo|khol|chalu karo|chalu koro) (.+?)(?: karo| koro| do| dao)?$")
+                    .matcher(t.contains(" and ") || t.contains(" then ")
+                            ? "" : t);
+            if (m.matches()) {
+                String app = m.group(1).trim()
+                        .replaceFirst("^(the|app) ", "").trim();
+                boolean sentence = app.split(" ").length > 3;
+                for (String w : app.split(" ")) {
+                    if (OPEN_SENTENCE_WORDS.contains(w)
+                            && !(app.split(" ").length == 1
+                            && (w.equals("photos") || w.equals("photo")))) {
+                        sentence = true;
+                    }
+                    if (w.equals("notification")
+                            || w.equals("notifications")) sentence = true;
+                }
+                if (!sentence && !app.isEmpty() && !FILLER.contains(app)
+                        && !app.equals("karo") && !app.equals("koro")) {
+                    return new Verdict(Kind.OPEN_APP, app);
+                }
+                if (sentence) return v(Kind.GEMINI);
+            }
+            m = java.util.regex.Pattern.compile(
+                    "^(.+?) (?:open|kholo|khol)(?: karo| koro| do| dao)?$")
+                    .matcher(t);
+            if (m.matches()) {
+                String app = m.group(1).trim()
+                        .replaceFirst("^(the|app) ", "").trim();
+                boolean sentence = app.split(" ").length > 3
+                        || looksRomanBanglaHindi(app);
+                for (String w : app.split(" ")) {
+                    if (OPEN_SENTENCE_WORDS.contains(w)
+                            || w.equals("notification")
+                            || w.equals("notifications")) sentence = true;
+                }
+                if (!sentence && !app.isEmpty() && !FILLER.contains(app)) {
+                    return new Verdict(Kind.OPEN_APP, app);
+                }
+                if (sentence) return v(Kind.GEMINI);
+            }
+            // Roman Bangla/Hindi sentence commands go to the brain,
+            // never ignored: "prothom notification ta kholo" etc.
+            if (looksRomanBanglaHindi(t)) return v(Kind.GEMINI);
+        }
         // Stop synonyms — not only exact "stop".
         if (t.equals("stop") || t.equals("cancel") || t.equals("stop it now")
                 || t.equals("stop scrolling") || t.equals("stop scroll")
@@ -594,6 +666,28 @@ public final class CommandFilter {
             }
         }
         return false;
+    }
+
+    private static final java.util.Set<String> ROMAN_BN_HI =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+            "karo","koro","kholo","khol","dao","jao","bolo","dekho",
+            "dekhao","chalao","bondho","thamo","prothom","ditiyo",
+            "ta","te","theke","kore","hobe","chai","lagbe","ekhon",
+            "upore","niche","pichone","samne","bame","dane","ghore",
+            "kholna","dikhao","batao","chalao","band","upar","neeche",
+            "peeche","aage","pehla","dusra","wala","wali","kardo",
+            "kijiye","sunao","padho","likho","bhejo","leke","kar"));
+
+    /** Roman-script Bangla/Hindi words present: brain must hear it,
+     *  English on-device recognizer output cannot be trusted. */
+    public static boolean looksRomanBanglaHindi(String heard) {
+        String t = normalize(heard);
+        if (t.isEmpty()) return false;
+        int hits = 0;
+        for (String w : t.split(" ")) {
+            if (ROMAN_BN_HI.contains(w)) hits++;
+        }
+        return hits >= 1 && t.split(" ").length >= 2;
     }
 
     /**

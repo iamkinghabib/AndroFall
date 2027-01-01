@@ -209,6 +209,9 @@ public class AgentEngine {
         int errorRetries = 0;
         String lastSignature = "";
         int repeatCount = 0;
+        java.util.Map<String, Integer> targetTaps =
+                new java.util.HashMap<String, Integer>();
+        int blockedRepeats = 0;
         boolean forceScreenshot = false;
 
         final boolean explore = isExploreTask(task);
@@ -381,6 +384,43 @@ public class AgentEngine {
                     finished("That will " + risk + ". Say yes to confirm, or say stop.", true);
                     return;
                 }
+            }
+            // Loop hard-stop: tapping the same target again and
+            // again (log: element 20 four times) never continues.
+            // Second repeat is blocked with a correction; if the
+            // brain insists again, finish honestly and release the
+            // queue instead of looping while commands wait.
+            if ((kind.equals("tap") || kind.equals("tap_xy")
+                    || kind.equals("long_press"))
+                    && !isContinuousTask(task)) {
+                AgentService.Element tgt = elementAt(snap,
+                        action.optInt("id", -1));
+                String key = kind + "|" + action.optInt("id", -1) + "|"
+                        + (tgt != null ? tgt.text + tgt.desc : "")
+                        + "|" + action.optInt("x", -1)
+                        + "," + action.optInt("y", -1);
+                Integer c = targetTaps.get(key);
+                int count = c == null ? 0 : c.intValue();
+                if (count >= 2) {
+                    blockedRepeats++;
+                    if (blockedRepeats >= 2) {
+                        log("Loop stopped: same tap repeated. "
+                                + "Releasing queued commands.");
+                        finished("I opened that, but it kept "
+                                + "repeating, so I stopped there.", false);
+                        return;
+                    }
+                    history.add("BLOCKED LOOP: you already tapped "
+                            + "that exact target " + count + " times. "
+                            + "The goal may already be achieved — "
+                            + "reply done with what is on screen, or "
+                            + "choose a DIFFERENT element. Never tap "
+                            + "it again.");
+                    log("Same tap blocked — goal check / new route.");
+                    forceScreenshot = true;
+                    continue;
+                }
+                targetTaps.put(key, count + 1);
             }
             // Stuck detection: same action on the same screen again
             // and again = wrong path. Force a screenshot + tell the

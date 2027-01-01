@@ -60,8 +60,8 @@ public final class AudioCapture {
      *  before acting, so a command is never cut off mid-sentence.
      *  Base ~1.0 s; OverlayService raises it while the live words
      *  look like an unfinished sentence (see setSilenceMs). */
-    public static final long BASE_SILENCE_MS = 1000;
-    public static final long INCOMPLETE_SILENCE_MS = 1800;
+    public static final long BASE_SILENCE_MS = 650;
+    public static final long INCOMPLETE_SILENCE_MS = 1350;
     private volatile long silenceMs = BASE_SILENCE_MS;
 
     /** Adaptive endpointing from the live transcript. */
